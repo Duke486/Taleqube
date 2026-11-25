@@ -13,13 +13,13 @@
 
 ## Trakt：片单、历史与观看进度
 
-1. 在 [Trakt API 应用页](https://trakt.tv/oauth/applications) 注册自己的应用，Redirect URI 填 `http://localhost`。
+1. 打开 [Trakt My Apps](https://developer.trakt.tv/apps)，在开发者面板关联 GitHub。首次使用时注册自己的应用，Redirect URI 填 `http://localhost`；已有应用的所有者需在 2027 年 1 月 1 日前完成关联，可继续使用原来的 Client ID。
 2. 把 **Client ID** 填入 Taleqube 并保存。
 3. 点击登录，按应用显示的设备码与验证网址前往网页授权。
 4. 授权完成后回到 Taleqube，登录窗口会自动结束。
 5. 刷新独立的 Trakt 页面与首页最近观看，读取片单及观看记录。
 
-Trakt 使用设备授权流程，不需要把网页密码或 Client Secret 填入 Taleqube。访问令牌失效时，应用会尝试使用刷新令牌恢复。[官方 API 文档](https://trakt.docs.apiary.io/)
+Trakt 使用设备授权流程，不需要把网页密码或 Client Secret 填入 Taleqube。访问令牌失效时，应用会尝试使用刷新令牌恢复。[官方认证说明](https://developer.trakt.tv/docs/authentication-oauth)
 
 ## AniList：动漫与书籍资料、片单与同步
 

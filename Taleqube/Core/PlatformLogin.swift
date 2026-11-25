@@ -68,7 +68,7 @@ import UIKit
         throw APIError.message("Trakt 授权码已过期，请重新登录")
     }
     private func deviceRequest(_ endpoint:String,body:[String:String]) async throws -> (Data,HTTPURLResponse) {
-        var request = URLRequest(url:URL(string:"https://api.trakt.tv/oauth/device/\(endpoint)")!)
+        var request = URLRequest(url:URL(string:"https://auth.trakt.tv/oauth/device/\(endpoint)")!)
         request.httpMethod = "POST"
         request.timeoutInterval = 30
         request.setValue("application/json",forHTTPHeaderField:"Content-Type")
