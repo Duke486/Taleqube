@@ -93,6 +93,26 @@ import ImageIO
         let seededWork = Work(source:.anilist,remoteID:"seed",kind:.tv,title:"Seeded search")
         let seeded = try await MediaSearch(api:api).search(.anilist,kind:.tv,query:"Seeded search",expand:false,seed:[seededWork])
         check(seeded.works.map(\.id) == [seededWork.id] && LanguageFixtureProtocol.requests.isEmpty,"Seeded first-page search reuses results without a duplicate network request")
+        let bangumiTitles = [("间谍过家家","329906"),("一起一起这里那里","28431"),("埃罗芒阿老师","172498")]
+        for (title,id) in bangumiTitles {
+            let recovered = try await api.search(.bangumi,kind:.tv,query:title,provider:ProviderFilters(animationOnly:true))
+            check(recovered.first?.remoteID == id && recovered.first?.title == title,
+                  "Bangumi recovers \(title) ahead of current-index lookalikes")
+            check(recovered.first?.episodeCount == 12 && recovered.first?.image.hasPrefix("https://") == true,
+                  "Recovered Bangumi subjects preserve episode count and usable cover URLs")
+            check(!recovered.contains { $0.remoteID == "888" },"Legacy token matches do not pollute Bangumi results")
+        }
+        let bangumiFiltered = try await api.search(.bangumi,kind:.tv,query:"间谍过家家",
+            provider:ProviderFilters(year:2024,minimumScore:8,animationOnly:true))
+        check(bangumiFiltered.isEmpty,"Bangumi supplemental titles respect the current date and score filters")
+        let bangumiExact = try await api.search(.bangumi,kind:.tv,query:"SPY×FAMILY",provider:ProviderFilters(animationOnly:true))
+        check(bangumiExact.first?.remoteID == "329906" &&
+              LanguageFixtureProtocol.capture { request,_ in request.url?.path == "/search/subject/SPY×FAMILY" } == nil,
+              "When the current index already returns the exact title, legacy search is unnecessary")
+        if CommandLine.arguments.contains("--bangumi-search-only") {
+            print("\(count) language checks passed.")
+            return
+        }
 
         let ai = Intelligence(api:api,credential:{ _ in "fixture" })
         let search = MediaSearch(api:api,intelligence:ai)
@@ -179,7 +199,7 @@ import ImageIO
         let directory = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:directory) }
         var store = TrackingStore(directory:directory,api:api,intelligence:ai,mediaSearch:search)
-        store.setTitle("自定义译名",for:work)
+        await store.setTitle("自定义译名",for:work)
         check(store.display(work).title == "自定义译名","Manual title is used in the shared display path")
         let restored = TrackingStore(directory:directory,api:api,intelligence:ai,mediaSearch:search)
         check(restored.display(work).title == "自定义译名","Title survives store restart without TTL")
@@ -200,7 +220,7 @@ import ImageIO
         store = restored
         let fresh = Work(source:.anilist,remoteID:"100",kind:.tv,title:"Another title")
         store.queueTitle(fresh)
-        store.setTitle("手动优先",for:fresh)
+        await store.setTitle("手动优先",for:fresh)
         try await Task.sleep(for:.milliseconds(700))
         check(store.display(fresh).title == "手动优先","Pending background batch preserves manual edits")
         let lookup = Work(source:.anilist,remoteID:"200",kind:.tv,title:"进击的巨人")
@@ -239,11 +259,11 @@ import ImageIO
         check(MediaLanguage.plainText("&lt;b&gt;&#x4E2D;&#25991;&lt;/b&gt;") == "中文","Encoded tags and numeric entities become plain Chinese")
         check(MediaLanguage.plainText("<style>.a{color:red}</style><b>标题</b>") == "标题","CSS and markup never leak into titles")
         let association = TrackingRecord(work:Work(source:.trakt,remoteID:"501",kind:.tv,title:"Source"),score:9,progress:12,status:"已完成",links:["tmdb":Work(source:.tmdb,remoteID:"701",kind:.tv,title:"主条目")])
-        store.saveAssociations(association)
+        await store.saveAssociations(association)
         check(store.backup.records.isEmpty && store.backup.associations?[association.id] != nil,"Saving an association never admits a work to the library")
         var confirmedAssociation = association
         confirmedAssociation.confirmedProgress.insert("tmdb")
-        store.saveAssociations(confirmedAssociation)
+        await store.saveAssociations(confirmedAssociation)
         let associationReloaded = TrackingStore(directory:directory,api:api,intelligence:ai,mediaSearch:search).record(association.work)
         check(associationReloaded.confirmedProgress.contains("tmdb"),"Association progress confirmation persists immediately across store reload")
         let matchingDirectory = directory.appending(path:"automatic-matching")
@@ -257,29 +277,32 @@ import ImageIO
         check(matchingRecord.associate(aniTarget,unitID:unitID,onlyIfMissing:true),"Automatic match directly attaches a season target")
         check(matchingRecord.isPlatformEnabled(.anilist),"Successful automatic match enables its platform")
         check(!matchingRecord.associate(otherTarget,unitID:unitID,onlyIfMissing:true) && matchingRecord.platformLinks?.first?.target.id == aniTarget.id,"Automatic match cannot overwrite an existing manual association")
-        matchingStore.saveAssociations(matchingRecord)
+        await matchingStore.saveAssociations(matchingRecord)
         let unopened = TrackingStore(directory:matchingDirectory,api:api,intelligence:ai,mediaSearch:search)
         check(unopened.backup.records.isEmpty && unopened.record(matchingWork).platformLinks?.first?.target.id == aniTarget.id,"Season association persists without importing the work")
-        try matchingStore.admit(matchingRecord,using:matchingWork)
+        try await matchingStore.admit(matchingRecord,using:matchingWork)
         var edit = matchingStore.record(matchingWork)
         edit.score = 2; edit.viewingUnits?[0].score = 3; edit.viewingUnits?[0].markThrough(20)
         let malTarget = Work(source:.mal,remoteID:"811",kind:.tv,title:"Match season")
         check(edit.associate(malTarget,unitID:unitID,onlyIfMissing:true),"Another platform can attach to the same season")
-        matchingStore.saveAssociations(edit)
+        await matchingStore.saveAssociations(edit)
         let persistedMatch = matchingStore.record(matchingWork)
         check(persistedMatch.score == 8 && persistedMatch.viewingUnits?.first?.progress == 4 && persistedMatch.viewingUnits?.first?.score == nil,"Association persistence does not commit unfinished scores or progress")
         check(persistedMatch.platformLinks?.contains(where:{ $0.id == malTarget.id }) == true,"New platform association persists immediately")
+        // Association saving starts automatic synchronization. Use a separate queue for badge assertions.
+        let badgeDirectory = directory.appending(path:"delivery-badge")
+        let badgeStore = TrackingStore(directory:badgeDirectory,api:api,intelligence:ai,mediaSearch:search)
         let failedDelivery = Delivery(record:matchingRecord,target:aniTarget,state:"连接失败")
-        matchingStore.backup.deliveries = [failedDelivery,Delivery(record:matchingRecord,target:malTarget),Delivery(record:matchingRecord,target:aniTarget,state:"已同步")]
-        check(matchingStore.deliveryErrorCount == 1,"Sync badge counts failures but not waiting or successful jobs")
-        matchingStore.clearDeliveryErrorCount()
-        check(matchingStore.deliveryErrorCount == 0 && matchingStore.backup.deliveries.count == 3,"Clearing error badge retains history and retryable jobs")
-        let badgeReload = TrackingStore(directory:matchingDirectory,api:api,intelligence:ai,mediaSearch:search)
+        badgeStore.backup.deliveries = [failedDelivery,Delivery(record:matchingRecord,target:malTarget),Delivery(record:matchingRecord,target:aniTarget,state:"已同步")]
+        check(badgeStore.deliveryErrorCount == 1,"Sync badge counts failures but not waiting or successful jobs")
+        await badgeStore.clearDeliveryErrorCount()
+        check(badgeStore.deliveryErrorCount == 0 && badgeStore.backup.deliveries.count == 3,"Clearing error badge retains history and retryable jobs")
+        let badgeReload = TrackingStore(directory:badgeDirectory,api:api,intelligence:ai,mediaSearch:search)
         check(badgeReload.deliveryErrorCount == 0,"Cleared sync error count survives restart")
-        matchingStore.backup.deliveries[0].state = "服务不可用"
-        check(matchingStore.deliveryErrorCount == 1,"A changed failure is counted again")
-        matchingStore.backup.deliveries.append(Delivery(record:matchingRecord,target:aniTarget,state:"连接失败"))
-        check(matchingStore.deliveryErrorCount == 2,"A new failed delivery is counted after clearing old errors")
+        badgeStore.backup.deliveries[0].state = "服务不可用"
+        check(badgeStore.deliveryErrorCount == 1,"A changed failure is counted again")
+        badgeStore.backup.deliveries.append(Delivery(record:matchingRecord,target:aniTarget,state:"连接失败"))
+        check(badgeStore.deliveryErrorCount == 2,"A new failed delivery is counted after clearing old errors")
         let dateDirectory = directory.appending(path:"library-dates")
         try FileManager.default.createDirectory(at:dateDirectory,withIntermediateDirectories:true)
         let oldDate = Date(timeIntervalSince1970:1000)
@@ -290,10 +313,10 @@ import ImageIO
         check(partialDates.fillMissingLibraryDates(now:knownDate) && partialDates.records[datedRecord.id]?.addedAt == oldDate && partialDates.records[datedRecord.id]?.modifiedAt == knownDate,"Migration fills only missing fields")
         check(!partialDates.fillMissingLibraryDates(now:Date()),"Date migration is idempotent")
         dateStore.backup.records[datedRecord.id] = partialDates.records[datedRecord.id]
-        dateStore.updateStatus([datedRecord.id],to:"已暂停")
+        await dateStore.updateStatus([datedRecord.id],to:"已暂停")
         check(dateStore.record(matchingWork).addedAt == oldDate && (dateStore.record(matchingWork).modifiedAt ?? .distantPast) > knownDate,"Status edits update modified date and preserve admission date")
         let afterStatus = dateStore.record(matchingWork).modifiedAt
-        dateStore.updateStatus([datedRecord.id],to:"已暂停")
+        await dateStore.updateStatus([datedRecord.id],to:"已暂停")
         check(dateStore.record(matchingWork).modifiedAt == afterStatus,"Unchanged bulk status does not move modified date")
         var freshRecord = datedRecord; freshRecord.addedAt = knownDate; freshRecord.modifiedAt = oldDate
         datedRecord.modifiedAt = knownDate
@@ -314,23 +337,23 @@ import ImageIO
         check(dateStore.record(matchingWork).addedAt == oldDate && (dateStore.record(matchingWork).modifiedAt ?? .distantPast) >= beforeSave,"Saving progress preserves admission date and advances modified date")
         dateStore.backup.records[matchingWork.id]?.modifiedAt = oldDate
         let beforeRename = Date()
-        dateStore.setTitle("修改后的标题",for:matchingWork)
+        await dateStore.setTitle("修改后的标题",for:matchingWork)
         check((dateStore.record(matchingWork).modifiedAt ?? .distantPast) >= beforeRename,"Editing a title updates library modification date")
         let beforeImport = LanguageFixtureProtocol.trackingWriteCount
-        try store.admit(association,using:association.links["tmdb"]!)
+        try await store.admit(association,using:association.links["tmdb"]!)
         let canonicalID = "tmdb:tv:701"
         check(store.backup.records[canonicalID]?.score == 9 && store.backup.records[association.id] == nil,"TV import uses TMDB identity and preserves user data")
         check(LanguageFixtureProtocol.trackingWriteCount == beforeImport,"Import never writes progress or ratings to remote platforms")
         var duplicate = association; duplicate.score = 2
-        try store.admit(duplicate,using:association.links["tmdb"]!)
+        try await store.admit(duplicate,using:association.links["tmdb"]!)
         check(store.backup.records.count == 1 && store.backup.records[canonicalID]?.score == 9,"Duplicate import preserves existing library ratings")
         var secondSeason = association; secondSeason.work.remoteID = "502"; secondSeason.progress = 6
-        try store.admit(secondSeason,using:association.links["tmdb"]!)
+        try await store.admit(secondSeason,using:association.links["tmdb"]!)
         check(store.backup.records[canonicalID]?.sourceRecords?.count == 2 && store.libraryRecord(for:secondSeason.work)?.id == canonicalID,"Multiple source seasons retain individual progress under one canonical title")
         var legacyRecord = association; legacyRecord.work.remoteID = "503"; legacyRecord.links = [:]; legacyRecord.libraryException = "旧版记录，待确认主条目"
         store.backup.records[legacyRecord.id] = legacyRecord
         legacyRecord.links["tmdb"] = Work(source:.tmdb,remoteID:"702",kind:.tv,title:"迁移主条目")
-        store.saveAssociations(legacyRecord)
+        await store.saveAssociations(legacyRecord)
         check(store.backup.records[legacyRecord.id] == nil && store.backup.records["tmdb:tv:702"]?.libraryException == nil,"Associating a legacy exception immediately migrates its canonical identity")
         let manga = TrackingRecord(work:Work(source:.bangumi,remoteID:"1",kind:.manga,title:"漫画"))
         let mangaPrimary = Work(source:.anilist,remoteID:"8",kind:.manga,title:"漫画原名")
@@ -401,7 +424,7 @@ import ImageIO
         let defaults = UserDefaults(suiteName:suite)!
         defer { defaults.removePersistentDomain(forName:suite) }
         defaults.set(256,forKey:"artwork.cacheLimitMB"); defaults.set("client",forKey:"anilist.clientID")
-        try store.admit(manga,using:mangaPrimary)
+        try await store.admit(manga,using:mangaPrimary)
         store.backup.deliveries = [Delivery(record:store.backup.records[canonicalID]!,target:association.work)]
         store.recent = [(association.work,4,2,"event")]
         store.recommendations["anilist"] = [association.work]
@@ -415,13 +438,17 @@ import ImageIO
         check(credentials["tmdb.token"] == "archive-token" && defaults.integer(forKey:"artwork.cacheLimitMB") == 256 && defaults.string(forKey:"anilist.clientID") == "client","Complete restore recovers account configuration and preferences")
         check(target.backup.associations?.count == store.backup.associations?.count && target.localizations.titles == store.localizations.titles,"Complete restore retains associations and manual translations")
         let today = Date(timeIntervalSince1970:2_000_000_000)
-        check(target.dailyPicks(manga:false,now:today) == target.dailyPicks(manga:false,now:today.addingTimeInterval(1)),"Daily picks stay stable within a day")
-        check(target.dailyPicks(manga:true,now:today).allSatisfy { $0.kind == .manga } && target.dailyPicks(manga:false,now:today).allSatisfy { $0.kind != .manga },"Daily picks keep manga and video separate")
-        target.updateStatus([canonicalID],to:"已暂停")
+        let works = target.backup.records.values.map(\.work)
+        let todayStart = Calendar.current.startOfDay(for:today).timeIntervalSince1970
+        let nextSecond = Calendar.current.startOfDay(for:today.addingTimeInterval(1)).timeIntervalSince1970
+        let videos = TrackingStore.dailyPicks(works,manga:false,day:todayStart)
+        check(videos == TrackingStore.dailyPicks(works,manga:false,day:nextSecond),"Daily picks stay stable within a day")
+        check(TrackingStore.dailyPicks(works,manga:true,day:todayStart).allSatisfy { $0.kind == .manga } && videos.allSatisfy { $0.kind != .manga },"Daily picks keep manga and video separate")
+        await target.updateStatus([canonicalID],to:"已暂停")
         check(target.backup.records[canonicalID]?.status == "已暂停","Bulk status updates persist locally")
         let beforeDelete = LanguageFixtureProtocol.trackingWriteCount
         target.selected = association.work
-        target.deleteRecords([canonicalID])
+        await target.deleteRecords([canonicalID])
         let reloaded = TrackingStore(directory:importDirectory,api:api,intelligence:ai,mediaSearch:search)
         check(reloaded.recent.first?.1 == 4 && reloaded.recommendations["anilist"]?.count == 1,"Restored history and recommendations survive restarting the app")
         check(reloaded.backup.records[canonicalID] == nil && reloaded.backup.deliveries.isEmpty && target.selected == nil,"Deletion persists and removes pending deliveries and linked selection")
@@ -459,11 +486,11 @@ import ImageIO
         editing.season = 2
         editor.backup.deliveries = [Delivery(record:editing,target:remoteEntry)]
         let associated = editing
-        editor.saveAssociations(associated)
+        await editor.saveAssociations(associated)
         check(!editor.backup.deliveries.isEmpty,"Saving an associated platform retains queued writes")
         editor.backup.deliveries = [Delivery(record:editing,target:remoteEntry)]
         var replaced = editing; replaced.links["anilist"] = Work(source:.anilist,remoteID:"9999",kind:.tv,title:"其他")
-        editor.saveAssociations(replaced)
+        await editor.saveAssociations(replaced)
         check(editor.backup.deliveries.isEmpty,"Replacing association removes writes to old target")
         var other = editing; other.work.remoteID = "9803"
         editor.backup.deliveries = [Delivery(record:other,target:remoteEntry)]
@@ -471,7 +498,7 @@ import ImageIO
         editing.platformLinks = [PlatformAssociation(target:remoteEntry,scope:.season,season:2)]
         check(await editor.save(editing,synchronize:true),"Explicit platform synchronization succeeds")
         check(editor.backup.deliveries.contains { $0.record.id == other.id && $0.state == "等待同步" },"Saving one work does not retry another work")
-        editor.deleteRecords([primary.id])
+        await editor.deleteRecords([primary.id])
         var cleared = editing; cleared.score = nil; cleared.scoreCleared = true
         cleared.progressDisabled = Set(Catalog.allCases.map(\.rawValue))
         try await api.save(cleared,to:remoteEntry)
@@ -597,8 +624,30 @@ final class LanguageFixtureProtocol: URLProtocol, @unchecked Sendable {
         case "", "/":
             let variables = json["variables"] as? [String:Any] ?? [:]
             value = ["data":["Page":["pageInfo":["hasNextPage":(variables["page"] as? Int ?? 1) == 1],"media":(1...4).map { ["id":$0,"title":["native":"作品\($0)"],"type":"ANIME","format":"MOVIE"] as [String:Any] }]]]
-        case "/v0/search/subjects": value = ["data":[]]
+        case "/v0/search/subjects":
+            switch json["keyword"] as? String {
+            case "一起一起这里那里":
+                value = ["data":[["id":7963,"name_cn":"一起做运动吧","name":"いっしょにとれーにんぐ"]]]
+            case "SPY×FAMILY":
+                value = ["data":[["id":329906,"name_cn":"间谍过家家","name":"SPY×FAMILY"]]]
+            case "测试":
+                value = ["data":[["id":5,"name_cn":"测试","name":"Animation"]]]
+            default: value = ["data":[]]
+            }
+        case let path where path.hasPrefix("/search/subject/"):
+            let titles = ["间谍过家家":329906,"一起一起这里那里":28431,"埃罗芒阿老师":172498]
+            let title = url.lastPathComponent
+            let type = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first { $0.name == "type" }?.value
+            if let id = titles[title], type == "2" {
+                value = ["list":[
+                    ["id":888,"type":2,"name_cn":"一起做运动吧"],
+                    ["id":id,"type":2,"name_cn":title,"air_date":"2022-04-09","eps_count":12,
+                     "rating":["score":7.2],"images":["large":"http://lain.bgm.tv/cover.jpg"]]
+                ]]
+            } else { value = ["list":[]] }
         case "/v0/me": value = ["nickname":"测试账号"]
+        case "/sync/history/shows/503": value = [[String:Any]]()
+        case "/sync/history": value = [:]
         case "/v0/users/-/collections/5", "/v0/users/-/collections/9804", "/sync/ratings/remove", "/sync/watchlist/remove", "/sync/collection/remove", "/sync/history/remove", "/v2/anime/9806/my_list_status", "/v2/anime/811/my_list_status": value = [:]
         case "/3/discover/movie", "/3/search/tv": value = ["results":[],"total_pages":3]
         case "/3/tv/9801/rating", "/3/tv/808/rating": value = ["success":true]

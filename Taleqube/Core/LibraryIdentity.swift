@@ -147,15 +147,15 @@ extension TrackingStore {
         }
         return nil
     }
-    func admit(_ record:TrackingRecord, using primary:Work, exception:Bool = false) throws {
+    func admit(_ record:TrackingRecord, using primary:Work, exception:Bool = false) async throws {
         message = nil
         var canonical = try LibraryIdentity.canonical(record,using:primary,exception:exception)
         let now = Date()
         canonical.addedAt = canonical.addedAt ?? now
         canonical.modifiedAt = canonical.modifiedAt ?? now
-        backup.records[canonical.id] = LibraryIdentity.mergeImport(canonical,existing:backup.records[canonical.id])
-        persist()
-        if let message { throw APIError.message(message) }
+        let merged = LibraryIdentity.mergeImport(canonical,existing:backup.records[canonical.id])
+        setLibraryRecord(merged,for:canonical.id)
+        guard await persistAsync() else { throw APIError.message(message ?? "保存失败") }
     }
 }
 

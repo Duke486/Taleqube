@@ -443,10 +443,10 @@ import Foundation
         var associationEdit = wholeStore.record(a)
         associationEdit.viewingUnits?[1].markThrough(8); associationEdit.score = 2
         associationEdit.platformLinks?[0].scope = .season; associationEdit.platformLinks?[0].season = 2
-        wholeStore.saveAssociations(associationEdit)
+        await wholeStore.saveAssociations(associationEdit)
         check(wholeStore.record(a).viewingUnits?[1].progress == 3 && wholeStore.record(a).score == nil && wholeStore.record(a).platformLinks?[0].scope == .season,"Immediate scope changes do not save unfinished progress or ratings")
         wholeStore.selected = b
-        wholeStore.deleteRecords([a.id])
+        await wholeStore.deleteRecords([a.id])
         check(wholeStore.selected == nil,"Deleting a canonical work clears selection opened through a platform identity")
 
         var oldMixed = TrackingRecord(work:a,viewingUnits:[
@@ -501,9 +501,9 @@ import Foundation
         var resetRecord = seasons; resetRecord.setPlatformAssociation(b); resetRecord.links["tmdb"] = a
         resetRecord.score = 9.2
         check(await resetStore.save(resetRecord),"Cache-reset fixture saves")
-        resetStore.setTitle("旧手动标题",for:a)
+        await resetStore.setTitle("旧手动标题",for:a)
         resetStore.backup.deliveries.append(Delivery(record:resetRecord,target:b,fields:[.rating]))
-        let reset = try resetStore.clearWorkCache(from:b)
+        let reset = try await resetStore.clearWorkCache(from:b)
         check(reset.work.source == .anilist && reset.work.remoteID == b.remoteID && reset.links.isEmpty && reset.platformLinks?.isEmpty == true,"Cache reset returns to entry platform and forgets all associations")
         check(reset.work.overview.isEmpty && reset.work.image.isEmpty && reset.viewingUnits?.isEmpty == true,"Cache reset removes metadata and season definitions")
         check(reset.score == 9.2 && reset.retainedSeasonTracking?.first?.score == 7 && reset.retainedSeasonTracking?.first?.progress == 6,"Cache reset retains personal scores and progress outside season metadata")
@@ -544,7 +544,7 @@ import Foundation
                 check(projectionStore.backup.deliveries.last?.errorDetail == nil && projectionStore.backup.deliveries.last?.state == "已同步","\(platform.title) partial mapping is not blocked as incomplete")
                 var emptyProjection = projectionStore.record(a)
                 emptyProjection.platformLinks?[0].mapping?.episodes = []
-                projectionStore.saveAssociations(emptyProjection)
+                await projectionStore.saveAssociations(emptyProjection)
                 let beforeEmpty = emptyProjection
                 emptyProjection.viewingUnits?[0].markThrough(9)
                 let beforeZeroRequests = TraktFixtureProtocol.requests.count
@@ -687,6 +687,29 @@ import Foundation
         check(!restoredDeletion.backup.deliveries.contains { $0.target.id == deleteTrakt.id },"Removed platform writes stay removed after restart")
         check(deletionStore.record(a).score == localScore && deletionStore.isInLibrary(a),"Platform deletion retains local rating and membership")
         check(Set(TraktFixtureProtocol.requests.compactMap { $0.url?.path }) == Set(["/sync/watchlist/remove","/sync/collection/remove","/sync/ratings/remove","/sync/history/remove"]),"Trakt removal clears all four tracked categories")
+        let secondTrakt = Work(source:.trakt,remoteID:"43",kind:.tv,title:"Second deletion")
+        deletionStore.library["trakt"] = [TrackingRecord(work:deleteTrakt),TrackingRecord(work:secondTrakt)]
+        deletionStore.library["mal"] = [TrackingRecord(work:deleteMAL)]
+        TraktFixtureProtocol.requests = []
+        do {
+            try await deletionStore.deleteSourceRecords([deleteTrakt,deleteMAL],from:.trakt)
+            preconditionFailure("Mixed platform selection accepted")
+        } catch {
+            check(TraktFixtureProtocol.requests.isEmpty,"Mixed platform batch is rejected before any remote deletion")
+        }
+        TraktFixtureProtocol.failTraktRemovalID = 42
+        do {
+            try await deletionStore.deleteSourceRecords([deleteTrakt,secondTrakt,secondTrakt],from:.trakt)
+            preconditionFailure("Partial batch failure was not reported")
+        } catch {
+            check(error.localizedDescription.contains(deleteTrakt.title) && !error.localizedDescription.contains(secondTrakt.title),"Batch failure identifies the failed work")
+        }
+        check(TraktFixtureProtocol.requests.count == 7,"Batch continues after a failed Trakt step and skips duplicate works")
+        check(deletionStore.library["trakt"]?.map(\.id) == [deleteTrakt.id],"Only the failed work stays in the platform shelf")
+        check(deletionStore.library["mal"]?.map(\.id) == [deleteMAL.id] && deletionStore.record(a).score == localScore,"Batch leaves other platforms and local tracking intact")
+        TraktFixtureProtocol.failTraktRemovalID = nil
+        try await deletionStore.deleteSourceRecords([deleteTrakt],from:.trakt)
+        check(deletionStore.library["trakt"]?.isEmpty == true,"Failed platform work can be retried")
         TraktFixtureProtocol.failRating = true
         do { try await deletionStore.removeEverywhere(deletion); preconditionFailure("Partial failure accepted") }
         catch { check(deletionStore.isInLibrary(a) && error.localizedDescription.contains("TMDB"),"Partial remote deletion retains local record and identifies failed platform") }
@@ -707,7 +730,7 @@ import Foundation
         check(absentOverall.ratingPayload(for:seasonLink).scoreCleared == true,"Removing the last season override clears the remote rating when no overall rating exists")
         let correctedStore = TrackingStore(directory:diagnosticsDirectory.appending(path:"corrected-reset"),api:api)
         check(await correctedStore.save(corrected),"Corrected identity fixture saves")
-        let resetCorrected = try correctedStore.clearWorkCache(from:a,current:replacement)
+        let resetCorrected = try await correctedStore.clearWorkCache(from:a,current:replacement)
         check(correctedStore.backup.records[replacement.id] == nil && resetCorrected.work.id == a.id && resetCorrected.score == corrected.score,"Reset after correcting a match clears the current record and fetches the original entry identity")
         var freshSource = TrackingRecord(work:b)
         freshSource.prepareUnits()
@@ -761,7 +784,7 @@ import Foundation
         let restoredRatings = TrackingStore(directory:diagnosticsDirectory.appending(path:"public-ratings"),api:api)
         check(restoredRatings.record(mainRating).platformRatingEntries(season:2).first { $0.id == secondSeasonRating.id }?.target.publicRating == 8.9,"Refreshed platform scores survive reopening from home")
         var removedRating = ratingsStore.record(mainRating); removedRating.platformLinks?.removeAll { $0.id == secondSeasonRating.id }
-        ratingsStore.saveAssociations(removedRating); await ratingsStore.cachePlatformRating(freshRating,for:mainRating)
+        await ratingsStore.saveAssociations(removedRating); await ratingsStore.cachePlatformRating(freshRating,for:mainRating)
         check(!ratingsStore.record(mainRating).platformRatingEntries().contains { $0.id == secondSeasonRating.id },"Late rating responses never restore removed associations")
         print("\(count) tracking checks passed.")
     }
@@ -774,6 +797,7 @@ final class TraktFixtureProtocol: URLProtocol, @unchecked Sendable {
     static var forms: [[String:String]] = []
     static var reconciliation = false
     static var failRating = false
+    static var failTraktRemovalID: Int?
     static var bangumiRows: [[String:Any]]?
     static var bangumiPageSize = 100
     static var bangumiTruncated = false
@@ -818,7 +842,10 @@ final class TraktFixtureProtocol: URLProtocol, @unchecked Sendable {
             if Self.reconciliation { rows = [["id":101,"episode":["season":1,"number":1]],["id":102,"episode":["season":1,"number":2]],["id":901,"episode":["season":9,"number":1]]] }
         default: break
         }
-        let response = HTTPURLResponse(url:url,statusCode:url.path == "/unauthorized" ? 401 : Self.failRating && url.path.hasSuffix("/rating") ? 503 : 200,httpVersion:nil,headerFields:["X-Pagination-Page-Count":pageCount,"X-Pagination-Limit":"1"])!
+        let shows = Self.bodies.last?["shows"] as? [[String:[String:Int]]]
+        let failedRemoval = url.path == "/sync/ratings/remove" && Self.failTraktRemovalID.map { $0 == shows?.first?["ids"]?["trakt"] } == true
+        let unavailable = failedRemoval || Self.failRating && url.path.hasSuffix("/rating")
+        let response = HTTPURLResponse(url:url,statusCode:url.path == "/unauthorized" ? 401 : unavailable ? 503 : 200,httpVersion:nil,headerFields:["X-Pagination-Page-Count":pageCount,"X-Pagination-Limit":"1"])!
         client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
         client?.urlProtocol(self,didLoad:try! JSONSerialization.data(withJSONObject:object ?? rows))
         client?.urlProtocolDidFinishLoading(self)

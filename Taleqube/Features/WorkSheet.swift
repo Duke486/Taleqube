@@ -4,7 +4,6 @@ import UIKit
 struct WorkSheet: View {
     let work: Work
     var embedded = false
-    var systemDark = false
     var fromRecent = false
     var initialSection = "详情"
     var observesAssociationUpdates = false
@@ -12,10 +11,11 @@ struct WorkSheet: View {
     @State private var topSafeArea: CGFloat = 0
     @Environment(TrackingStore.self) private var tracker
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var systemScheme
     @Environment(\.colorSchemeContrast) private var colorContrast
     @State private var artworkPalette = ArtworkPalette.neutral
     private var theme: ArtworkTheme {
-        artworkPalette.theme(systemDark:systemDark,increasedContrast:colorContrast == .increased)
+        artworkPalette.theme(systemDark:systemScheme == .dark,increasedContrast:colorContrast == .increased)
     }
     private var themeSources: [String] {
         var seen = Set<String>()
@@ -43,6 +43,9 @@ struct WorkSheet: View {
     @State private var titleText = ""
     @State private var editingTitle = false
     @State private var dirty = false
+    @State private var savedFeedback = 0
+    @Namespace private var headerGlass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var savedRecord: TrackingRecord?
     @State private var closing = false
     @State private var section = "详情"
@@ -56,6 +59,9 @@ struct WorkSheet: View {
     @State private var episodeMatchingID: String?
     @State private var matchingTask: Task<Void,Never>?
     @State private var matchingInProgress = false
+    @Environment(\.horizontalSizeClass) private var detailSizeClass
+    @Environment(\.dynamicTypeSize) private var detailTypeSize
+    @State private var showingAssociationHelp = false
     @State private var associationNotice: String?
     @State private var artwork = MediaArtwork()
     @State private var artworkLoading = false
@@ -187,13 +193,13 @@ struct WorkSheet: View {
                     onConfirmMany:{ selections in
                         let previous = record
                         record?.addPlatformSelections(selections)
-                        if persistAssociations() { matchNotes[platform.rawValue] = "已添加 \(selections.count) 个条目"; return true }
+                        if await persistAssociations() { matchNotes[platform.rawValue] = "已添加 \(selections.count) 个条目"; return true }
                         record = previous; return false
                     }) { selected in
                     if selected.source == .tmdb { selectTMDB(selected); return }
                     let previous = record
                     if record?.setPlatformAssociation(selected,replacing:editingAssociationID) == true {
-                        if persistAssociations() { matchNotes[platform.rawValue] = "已关联" } else { record = previous }
+                        if await persistAssociations() { matchNotes[platform.rawValue] = "已关联" } else { record = previous }
                     }
                 }
                 .navigationTransition(.zoom(sourceID:"match:\(platform.rawValue)",in:browserTransition))
@@ -204,7 +210,7 @@ struct WorkSheet: View {
                     guard let index = record?.platformLinks?.firstIndex(where:{ $0.id == link.id }) else { return false }
                     record?.platformLinks?[index].mapping = map; record?.platformLinks?[index].scope = scope
                     record?.platformLinks?[index].season = map.seasons.first ?? 1
-                    if persistAssociations() { return true }; record = previous; return false
+                    if await persistAssociations() { return true }; record = previous; return false
                 }
                 .navigationTransition(.zoom(sourceID:"mapping:\(link.id)",in:browserTransition))
             }
@@ -227,14 +233,25 @@ struct WorkSheet: View {
                     VStack(alignment:.leading,spacing:20) {
                         MediaHero(work:candidate,backdrop:candidate.backdrop ?? "")
                         Text(candidate.overview).lineLimit(8)
-                        Button("使用此 TMDB 作品") { applyTMDB(candidate); tmdbCandidate = nil }.buttonStyle(DetailPrimaryButtonStyle(theme:theme))
-                    }.padding(20).navigationTitle("AI 匹配结果").inlineNavigationTitle()
+                    }.tqCard(theme.card.color).padding(20).navigationTitle("AI 匹配结果").inlineNavigationTitle()
+                        .safeAreaBar(edge:.bottom) {
+                            Button {
+                                guard !busy else { return }
+                                busy = true
+                                Task {
+                                    defer { busy = false }
+                                    await applyTMDB(candidate)
+                                    tmdbCandidate = nil
+                                }
+                            } label: { Text("使用此 TMDB 作品").frame(maxWidth:.infinity,minHeight:50) }
+                                .artworkPrimaryButton(theme).padding(.horizontal,16).disabled(busy)
+                        }
                         .toolbar { ToolbarItem(placement:.cancellationAction) { Button("取消") { tmdbCandidate = nil } } }
-                }.presentationDetents([.large])
+                }.presentationDetents([.medium,.large])
             }
             .confirmationDialog("删除此匹配？",isPresented:Binding(get:{ pendingAssociationRemoval != nil },set:{ if !$0 { pendingAssociationRemoval = nil } }),titleVisibility:.visible) {
                 if let target = pendingAssociationRemoval {
-                    Button("删除匹配",role:.destructive) { removeAssociation(target); pendingAssociationRemoval = nil }
+                    Button("删除匹配",role:.destructive) { pendingAssociationRemoval = nil; Task { await removeAssociation(target) } }
                 }
                 Button("取消",role:.cancel) { pendingAssociationRemoval = nil }
             } message: {
@@ -248,16 +265,18 @@ struct WorkSheet: View {
                 Text("本地移除保留平台记录；全平台移除会清除已关联平台的评分、状态和进度（跳过 Bangumi）。移除本地记录会同时丢弃本作未保存的修改。" + (matchingActive ? "确认移除将停止正在进行的匹配。" : ""))
             }
             .confirmationDialog("清除本作缓存并重新获取？",isPresented:$clearingCache,titleVisibility:.visible) {
-                Button("清除并重新获取",role:.destructive) { clearCache() }
+                Button("清除并重新获取",role:.destructive) { Task { await clearCache() } }
                 Button("取消",role:.cancel) { }
             } message: { Text("清除元数据、季资料、译文和全部平台绑定，从 \(work.source.title) 重新获取。本机评分和观看记录保留，未保存的修改也会保留。") }
             .background(SheetDismissGuard(blocked:hasUnsavedChanges || matchingActive || busy,onAttempt:requestClose))
             .confirmationDialog(matchingActive ? "AI 匹配尚未完成" : "保存修改？",isPresented:$closing,titleVisibility:.visible) {
                 if hasUnsavedChanges {
                     Button(matchingActive ? "停止匹配、保存并关闭" : "保存并关闭") {
-                        stopMatchingForClose()
-                        if titleText != displayed.title, !saveTitle() { return }
-                        if dirty { saveProgress(closeAfter:true) } else { close() }
+                        Task {
+                            stopMatchingForClose()
+                            guard await saveTitle() else { return }
+                            if dirty { saveProgress(closeAfter:true) } else { close() }
+                        }
                     }.disabled(!scoreIsValid || !overallScoreIsValid || !scopeIsValid || titleText.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || titleText.count > 120 || (busy && !matchingActive))
                     Button(matchingActive ? "停止匹配、放弃修改并关闭" : "放弃修改并关闭",role:.destructive) {
                         stopMatchingForClose()
@@ -273,8 +292,6 @@ struct WorkSheet: View {
             // Scope to this browsing space. Read the host scheme above this override,
             // so an artwork-triggered dark theme cannot latch onto itself.
             .environment(\.colorScheme,theme.dark ? .dark : .light)
-            .preferredColorScheme(theme.dark ? .dark : .light)
-            .foregroundStyle(theme.primary.color,theme.secondary.color)
             .tint(theme.accent.color)
             .accentColor(theme.accent.color)
             .environment(\.browserTheme,theme)
@@ -283,50 +300,81 @@ struct WorkSheet: View {
     }
     private var detail: some View {
         detailContent
+            .sensoryFeedback(.success,trigger:savedFeedback)
+            .sensoryFeedback(.selection,trigger:unit?.status ?? record?.status)
             .shelfTopBar {
                 detailHeader.onGeometryChange(for:CGFloat.self,of:{ $0.size.height },action:{ headerHeight = $0 })
             }
             .onGeometryChange(for:CGFloat.self,of:{ $0.safeAreaInsets.top },action:{ topSafeArea = $0 })
             .background { ArtworkThemeBackground(theme:theme) }
     }
+    private func headerIcon(_ symbol: String) -> some View {
+        Image(systemName:symbol)
+            .font(.system(size:16,weight:.semibold))
+            .foregroundStyle(.primary)
+            .frame(width:34,height:34)
+            .tqGlass(in:Circle())
+            .frame(width:44,height:44)
+            .contentShape(.rect)
+    }
     private var detailHeader: some View {
         VStack(spacing:0) {
-            HStack(spacing:12) {
-                Text(displayed.title).font(.headline).lineLimit(1)
-                Spacer(minLength:8)
-                if busy { ProgressView() }
+            GlassEffectContainer(spacing:8) { HStack(spacing:8) {
+                Button {
+                    requestClose()
+                } label: { headerIcon("xmark") }
+                    .buttonStyle(.plain).accessibilityLabel("关闭详情")
+                    .keyboardShortcut(.cancelAction)
+                Spacer(minLength:0)
+                ShelfTabs(values:["详情","平台关联"],selection:$section,title:{ $0 })
+                    .frame(maxWidth:210)
+                    .tqGlass(interactive:false)
+                Spacer(minLength:0)
+                if busy && !dirty {
+                    ProgressView().controlSize(.small).frame(width:32,height:32).tqGlass(in:Circle())
+                }
                 if dirty {
-                    Button("保存") { saveProgress() }.buttonStyle(DetailPrimaryButtonStyle(theme:theme))
+                    Button { saveProgress() } label: {
+                        if busy { ProgressView().controlSize(.small) } else { Text("保存") }
+                    }.artworkPrimaryButton(theme).glassEffectID("save",in:headerGlass)
                         .disabled(busy || !scoreIsValid || !overallScoreIsValid || !scopeIsValid)
                         .keyboardShortcut(.return,modifiers:.command)
                 }
                 Menu {
-                    Button("重新同步") {
-                        Task { await tracker.synchronizeSaved(record?.work ?? work,force:true) }
-                    }.disabled(record?.hasSubmittedTracking != true)
+                    Section {
+                        Button("重新同步",systemImage:"arrow.triangle.2.circlepath") {
+                            Task { await tracker.synchronizeSaved(record?.work ?? work,force:true) }
+                        }.disabled(record?.hasSubmittedTracking != true)
+                    }
+                    if tracker.isInLibrary(record?.work ?? work) {
+                        Section {
+                            Button("移出资料库…",systemImage:"minus.circle",role:.destructive) { removingFromLibrary = true }
+                        }
+                    }
+                    if needsSourceRefresh {
+                        Section {
+                            Button("重新获取来源资料",systemImage:"arrow.clockwise") { startTMDB(refreshSource:true) }
+                        }
+                    }
+                    Section {
+                        Button("清除本作缓存…",systemImage:"trash",role:.destructive) { clearingCache = true }
+                    }
                 } label: {
-                    Image(systemName:"ellipsis").frame(width:ShelfLayout.minimumHitSize,height:ShelfLayout.minimumHitSize)
-                }.accessibilityLabel("作品操作")
-                Button {
-                    requestClose()
-                } label: { Image(systemName:"xmark").frame(width:ShelfLayout.minimumHitSize,height:ShelfLayout.minimumHitSize) }
-                    .accessibilityLabel("关闭详情")
-                    #if targetEnvironment(macCatalyst)
-                    .keyboardShortcut(.cancelAction)
-                    #endif
-            }.padding(.horizontal,ShelfLayout.pageInset).frame(minHeight:56)
+                    headerIcon("ellipsis")
+                }.buttonStyle(.plain).glassEffectID("more",in:headerGlass).accessibilityLabel("作品操作")
+
+            } }.animation(reduceMotion ? nil : .smooth,value:dirty).padding(.horizontal,ShelfLayout.pageInset).padding(.vertical,6).frame(minHeight:56)
             if let error = operationError {
-                Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal:false,vertical:true)
+                TQBanner(kind:.error,message:error)
                     .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,20).padding(.vertical,8)
             }
             let failed = tracker.backup.deliveries.filter { $0.record.id == record?.id && $0.isError }
             if !failed.isEmpty {
-                HStack {
-                    Text("已保存，\(Set(failed.map { $0.target.source }).count) 个平台同步失败")
-                    Button("重试") { Task { await tracker.retry(recordID:record?.id,deliveryIDs:Set(failed.map(\.id))) } }
-                }.font(.caption).padding(.horizontal,20).padding(.bottom,8)
+                TQBanner(kind:.warning,message:"已保存，\(Set(failed.map { $0.target.source }).count) 个平台同步失败",actionTitle:"重试",action:{
+                    Task { await tracker.retry(recordID:record?.id,deliveryIDs:Set(failed.map(\.id))) }
+                }).padding(.horizontal,20)
+
             }
-            ShelfTabs(values:["详情","平台关联"],selection:$section,title:{ $0 }).padding(.horizontal,20).padding(.vertical,10)
         }
     }
     private var detailContent: some View {
@@ -361,10 +409,8 @@ struct WorkSheet: View {
         AnyView(
             VStack(alignment:.leading,spacing:16) {
                 MediaHero(work:displayed,backdrop:artwork.images.first?.url ?? "",showsRating:false,immersive:true,
-                          topBleed:headerHeight + topSafeArea,matchingTMDB:resolvingTMDB,
-                          matchWithAI:work.kind == .manga ? nil : { startTMDB(forceAI:true) },
-                          matchManually:work.kind == .manga ? nil : { openManualTMDB() },theme:theme,
-                          editTitle:{ editingTitle.toggle() },findTitle:{ lookupTitle() },titleBusy:busy,infuseAction:infuseEnabled ? { openInfuse() } : nil)
+                          topBleed:headerHeight + topSafeArea,theme:theme,
+                          editTitle:{ editingTitle.toggle() },findTitle:{ lookupTitle() },titleBusy:busy)
                     .padding(.horizontal,-20).padding(.top,-20).id(cacheRevision)
                 if editingTitle { titleEditor }
                 if work.kind != .manga { tmdbIdentity }
@@ -373,23 +419,32 @@ struct WorkSheet: View {
                     if !authors.isEmpty { Text(authors).font(.subheadline).foregroundStyle(theme.secondary.color) }
                     if !bookDetails.releaseStatus.isEmpty { Text(bookDetails.releaseStatus).font(.caption).foregroundStyle(theme.secondary.color) }
                 }
-                if needsSourceRefresh {
-                    Button("重新获取来源资料") { startTMDB(refreshSource:true) }.font(.subheadline)
-                }
+                libraryActionRow
                 platformRatingsPanel(season:nil)
-                if tracker.isInLibrary(record?.work ?? work) {
-                    Button { removingFromLibrary = true } label: {
-                        Label("已添加到资料库",systemImage:"checkmark.circle.fill")
-                    }.font(.subheadline).disabled(busy)
-                } else {
-                    Button { saveProgress() } label: {
-                        Label("添加到资料库",systemImage:"plus")
-                            .frame(maxWidth:.infinity,minHeight:36)
-                    }.buttonStyle(DetailPrimaryButtonStyle(theme:theme))
-                        .disabled(busy || !scoreIsValid || !overallScoreIsValid || !scopeIsValid)
-                }
             }
         )
+    }
+    private var libraryActionRow: some View {
+        let inLibrary = tracker.isInLibrary(record?.work ?? work)
+        let buttonWidth: CGFloat? = detailSizeClass == .compact ? .infinity : nil
+        return HStack(spacing:12) {
+            if inLibrary {
+                Menu {
+                    Button("本地移除",role:.destructive) { removingFromLibrary = true }
+                    Button("全平台移除",role:.destructive) { removingFromLibrary = true }
+                } label: {
+                    Label("已在资料库",systemImage:"checkmark.circle.fill").frame(maxWidth:buttonWidth,minHeight:44)
+                }.buttonStyle(.glass).disabled(busy)
+            } else {
+                Button { saveProgress() } label: {
+                    Label("添加到资料库",systemImage:"plus").frame(maxWidth:buttonWidth,minHeight:44)
+                }.artworkPrimaryButton(theme).disabled(busy || !scoreIsValid || !overallScoreIsValid || !scopeIsValid)
+            }
+            if infuseEnabled {
+                let play = Button { openInfuse() } label: { Label("Infuse 观看",systemImage:"play.fill").frame(maxWidth:buttonWidth,minHeight:44) }
+                if inLibrary { play.artworkPrimaryButton(theme) } else { play.buttonStyle(.glass) }
+            }
+        }
     }
     private var ratingSection: AnyView {
         AnyView(Group {
@@ -399,8 +454,7 @@ struct WorkSheet: View {
                 VStack(alignment:.leading,spacing:16) {
                     if isTV { overallRating } else { personalRating }
                 }
-                .padding(16)
-                .background(theme.card.color,in:.rect(cornerRadius:20))
+                .tqCard(theme.card.color)
                 .disabled(busy && !matchingInProgress)
             }
         })
@@ -415,25 +469,32 @@ struct WorkSheet: View {
                     Button("重新加载书籍资料") { bookRevision = UUID() }
                 }
             } else if !isTV || unit != nil { recording.disabled(busy && !matchingInProgress) }
-            else if !artworkLoading { Button("关联 TMDB 作品以读取季资料") { section = "平台关联" } }
+            else if !artworkLoading { TQBanner(kind:.info,message:"关联 TMDB 作品以读取季资料",actionTitle:"前往平台关联",action:{ section = "平台关联" }) }
             if isTV { episodeGallery }
             if work.kind != .manga && detailRequestsReady { ScreenCreditsSection(work:artworkSource).id(artworkSource.id) }
-            if let error = artworkError { Text(error).font(.caption).foregroundStyle(theme.secondary.color); Button("重新加载资料") { artworkRevision = UUID() } }
+            if let error = artworkError { TQBanner(kind:.warning,message:error,actionTitle:"重新加载资料",action:{ artworkRevision = UUID() }) }
             if artworkLoading { ProgressView("加载作品资料…") }
         })
     }
     private var tmdbIdentity: some View {
-        VStack(alignment:.leading,spacing:6) {
+        VStack(alignment:.leading,spacing:8) {
             if resolvingTMDB {
-                Text("正在匹配 TMDB…").foregroundStyle(theme.secondary.color)
+                HStack { ProgressView().controlSize(.small); Text("正在匹配 TMDB…") }
+                tmdbMatchActions
             } else if let target = record?.links["tmdb"] {
-                Text("TMDB · " + [target.title,target.year].filter { !$0.isEmpty }.joined(separator:" · "))
-                    .foregroundStyle(theme.secondary.color).textSelection(.enabled)
+                AdaptiveControls {
+                    HStack { TQPlatformMark(platform:.tmdb); Text("TMDB · " + [target.title,target.year].filter { !$0.isEmpty }.joined(separator:" · ")).textSelection(.enabled) }
+                    Menu("更改") { tmdbMatchActions }.frame(minHeight:44)
+                }
             } else {
-                Text("尚未关联 TMDB · 可使用横图右下角的 AI 或铅笔按钮匹配")
-                    .foregroundStyle(theme.secondary.color)
+                TQBanner(kind:.info,message:"尚未关联 TMDB，关联后可读取季资料与剧照")
+                AdaptiveControls { tmdbMatchActions }.buttonStyle(.glass)
             }
-        }.font(.caption).fixedSize(horizontal:false,vertical:true)
+        }.font(.footnote).foregroundStyle(theme.secondary.color)
+    }
+    @ViewBuilder private var tmdbMatchActions: some View {
+        Button("AI 匹配 TMDB",systemImage:"sparkles") { startTMDB(forceAI:true) }.disabled(resolvingTMDB)
+        Button("手动匹配 TMDB",systemImage:"magnifyingglass") { openManualTMDB() }
     }
     private func openManualTMDB() {
         tmdbTask?.cancel(); tmdbRevision = UUID(); resolvingTMDB = false
@@ -447,18 +508,19 @@ struct WorkSheet: View {
             }
             if entries.isEmpty {
                 Button { section = "平台关联" } label: {
-                    Label("关联平台评分",systemImage:"link").font(.caption)
+                    Label("关联平台评分",systemImage:"link").font(.subheadline).frame(minHeight:44)
                 }
             }
             let failures = entries.filter { ratingErrors[$0.id] != nil }
             if !failures.isEmpty {
-                DisclosureGroup("\(failures.count) 个条目评分刷新失败") {
+                TQBanner(kind:.warning,message:"\(failures.count) 个条目评分刷新失败",actionTitle:"重试刷新",action:{ ratingRevision = UUID() })
+                    .disabled(ratingsLoading)
+                DisclosureGroup("查看失败详情") {
                     ForEach(failures) { entry in
                         Text("\(entry.target.source.title) · \(entry.scopeTitle)：\(ratingErrors[entry.id] ?? "")")
                             .font(.caption).foregroundStyle(theme.secondary.color)
                     }
-                    Button("重试刷新") { ratingRevision = UUID() }.disabled(ratingsLoading)
-                }.font(.caption)
+                }.font(.footnote)
             }
         }.frame(maxWidth:.infinity,alignment:.leading)
     }
@@ -472,15 +534,16 @@ struct WorkSheet: View {
     }
     private func platformRatingLabel(_ entry:PlatformRatingEntry) -> some View {
         HStack(spacing:5) {
-            Image("Platform-" + entry.target.source.rawValue)
-                .resizable().scaledToFit().frame(width:16,height:16).accessibilityHidden(true)
-            if isTV && entry.scope == .whole { Text("整部").font(.caption).foregroundStyle(theme.secondary.color) }
+            TQPlatformMark(platform:entry.target.source)
+            Text(entry.target.source.title).font(.footnote).foregroundStyle(theme.secondary.color)
             Text(entry.target.publicRating.map { ($0 * 10).formatted(.number.precision(.fractionLength(0...1))) } ?? "—")
-                .font(.subheadline.weight(.semibold)).monospacedDigit()
+                .font(.headline).monospacedDigit()
+            if isTV && entry.scope == .whole { Text("整部").font(.caption2) }
+            if entry.target.catalogURL != nil { Image(systemName:"arrow.up.right").font(.caption2) }
         }
-        .lineLimit(1).fixedSize(horizontal:true,vertical:true)
+        .fixedSize(horizontal:false,vertical:true)
         .padding(.horizontal,9).padding(.vertical,6)
-        .background(theme.raised.color,in:Capsule())
+        .background(theme.raised.color,in:Capsule()).frame(minHeight:44)
         .contentShape(Capsule())
     }
 
@@ -515,9 +578,9 @@ struct WorkSheet: View {
                 .foregroundStyle(theme.primary.color)
                 .background(theme.raised.color,in:.rect(cornerRadius:12))
                 .overlay { RoundedRectangle(cornerRadius:12).strokeBorder(theme.secondary.color.opacity(0.4)) }
-                .accessibilityLabel("编辑中文名").onSubmit { saveTitle() }
-            titleSave
-        }
+                .accessibilityLabel("编辑中文名").onSubmit { Task { await saveTitle() } }
+            titleSave.frame(maxWidth:.infinity,alignment:.trailing)
+        }.tqCard(theme.card.color)
 
     }
     private func lookupTitle() {
@@ -528,9 +591,9 @@ struct WorkSheet: View {
         }
     }
     private var titleSave: some View {
-        Button("保存名称") { saveTitle(); if titleText == displayed.title { editingTitle = false } }
+        Button("保存名称") { Task { if await saveTitle(), titleText == displayed.title { editingTitle = false } } }
             .font(.subheadline).buttonStyle(.glass).tint(theme.accent.color)
-            .disabled(titleText == displayed.title || titleText.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || titleText.count > 120)
+            .disabled(busy || titleText == displayed.title || titleText.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || titleText.count > 120)
     }
     private var overallRating: some View {
         VStack(alignment:.leading,spacing:8) {
@@ -540,7 +603,7 @@ struct WorkSheet: View {
                     Text("各季默认继承此评分").font(.caption).foregroundStyle(theme.secondary.color)
                 }
             } control: {
-                RatingInput(text:Binding(get:{ overallScoreText },set:{ value in
+                TQScoreField(text:Binding(get:{ overallScoreText },set:{ value in
                     overallScoreText = value
                     if overallScoreIsValid { record?.score = PercentRating.storedValue(value); record?.scoreCleared = value.isEmpty }
                     updateDirtyState()
@@ -554,7 +617,7 @@ struct WorkSheet: View {
             DetailControlRow {
                 Text("我的评分").font(.headline)
             } control: {
-                RatingInput(text:Binding(get:{ scoreText },set:{ value in
+                TQScoreField(text:Binding(get:{ scoreText },set:{ value in
                     scoreText = value
                     if scoreIsValid { record?.score = PercentRating.storedValue(value); record?.scoreCleared = value.isEmpty }
                     updateDirtyState()
@@ -566,11 +629,11 @@ struct WorkSheet: View {
     private var synopsis: some View {
         VStack(alignment:.leading,spacing:10) {
             HStack {
-                Text("简介").font(.headline)
+                TQSectionHeader("简介")
                 Spacer()
-                if tracker.overviewTranslation(record?.work ?? work) != nil { Button(original ? "译文" : "原文") { original.toggle() }.font(.caption) }
+                if tracker.overviewTranslation(record?.work ?? work) != nil { Picker("简介语言",selection:$original) { Text("译文").tag(false); Text("原文").tag(true) }.pickerStyle(.segmented).frame(width:120) }
                 else if !MediaLanguage.isChinese(displayed.overview), !displayed.overview.isEmpty {
-                    Button("翻译") { Task { busy = true; defer { busy = false }; do { try await tracker.translateDescription(record?.work ?? work) } catch { operationError = error.localizedDescription } } }.font(.caption).disabled(busy)
+                    Button("翻译") { Task { busy = true; defer { busy = false }; do { try await tracker.translateDescription(record?.work ?? work) } catch { operationError = error.localizedDescription } } }.frame(minWidth:44,minHeight:44).disabled(busy)
                 }
             }
             ExpandableSynopsis(text:original ? MediaLanguage.plainText((record?.work ?? work).overview) : displayed.overview,ink:theme.secondary.color)
@@ -578,51 +641,58 @@ struct WorkSheet: View {
     }
     private var seasonPicker: some View {
         VStack(alignment:.leading,spacing:12) {
-            HStack {
-                Text("季与特别篇").font(.headline)
-                Spacer()
-                Text("\(units.count) 项").font(.caption).foregroundStyle(theme.secondary.color)
+            TQSectionHeader("季与特别篇", detail:"\(units.count) 项")
+            if !scoreIsValid { Text("请先修正评分").font(.footnote).foregroundStyle(.red) }
+            if detailSizeClass == .regular && !detailTypeSize.isAccessibilitySize {
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing:8) { seasonCards }
+                }.horizontalShelfScrolling()
+            } else {
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:145),spacing:8)],spacing:8) { seasonCards }
             }
-            LazyVGrid(columns:[GridItem(.adaptive(minimum:145),spacing:8)],spacing:8) {
+        }
+    }
+    private var seasonCards: some View {
                 ForEach(units) { value in
                     let selected = value.id == activeUnitID
-                    ZStack(alignment:.topTrailing) {
+                    ZStack(alignment:.bottomTrailing) {
                         Button { hasChosenSeason = true; selectUnit(value.id) } label: {
                             VStack(alignment:.leading,spacing:7) {
                                 HStack(spacing:6) {
                                     Text(value.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                                     Spacer(minLength:0)
-                                    Color.clear.frame(width:44,height:32)
                                 }
                                 Text(value.total.map { "\(value.progress) / \($0) 集" } ?? "已看 \(value.progress) 集")
                                     .font(.caption).monospacedDigit().foregroundStyle(theme.secondary.color)
                                 if let total = value.total, total > 0 {
                                     ProgressView(value:Double(min(value.progress,total)),total:Double(total)).tint(theme.accent.color)
                                 }
-                            }.padding(10).frame(maxWidth:.infinity,alignment:.leading)
+                            }.padding(.trailing, infuseEnabled ? 44 : 0).padding(10).frame(maxWidth:.infinity,alignment:.leading)
                                 .foregroundStyle(theme.primary.color)
-                                .background(theme.card.color,in:.rect(cornerRadius:10))
-                                .overlay { RoundedRectangle(cornerRadius:10).strokeBorder(selected ? theme.accent.color : theme.secondary.color.opacity(0.2),lineWidth:selected ? 1.5 : 0.5) }
-                        }.buttonStyle(.plain).disabled(!scoreIsValid)
+                                .background(theme.card.color,in:.rect(cornerRadius:16))
+                                .overlay { RoundedRectangle(cornerRadius:16).strokeBorder(selected ? theme.accent.color : theme.secondary.color.opacity(0.2),lineWidth:selected ? 2 : 0.5) }
+                        }.buttonStyle(.plain).disabled(!scoreIsValid).opacity(scoreIsValid ? 1 : 0.5)
                         if infuseEnabled {
                             Button { openInfuse(season:value.season) } label: {
-                                Text("播放").font(.subheadline.weight(.medium)).frame(width:52,height:44).contentShape(Rectangle())
+                                Image(systemName:"play.fill").font(.system(size:13,weight:.semibold))
+                                    .frame(width:32,height:32).tqGlass(.control,in:Circle())
+                                    .frame(width:44,height:44).contentShape(.rect)
                             }.buttonStyle(.plain).foregroundStyle(theme.accent.color)
                                 .accessibilityLabel("在 Infuse 中打开" + value.title)
                         }
                     }
+                    .frame(width:detailSizeClass == .regular && !detailTypeSize.isAccessibilitySize ? 168 : nil)
+                    .hoverEffect(.highlight)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
-            }
-        }
     }
     private var seasonRatingControl: some View {
         VStack(alignment:.leading,spacing:8) {
-            RatingInput(text:Binding(get:{ scoreText },set:{ value in
+            TQScoreField(text:Binding(get:{ scoreText },set:{ value in
                 scoreText = value
                 if scoreIsValid { updateUnit { $0.score = PercentRating.storedValue(value); $0.scoreCleared = false } }
                 else { updateDirtyState() }
-            }),label:"本季评分")
+            }),label:"本季评分",inheritsScore:unit?.score == nil,inheritedScore:record?.score.map(PercentRating.displayValue))
             if !scoreIsValid { Text("请输入大于 0、不超过 100 的评分。").font(.caption).foregroundStyle(.red) }
         }
     }
@@ -631,12 +701,25 @@ struct WorkSheet: View {
             Text("我的本季评分").font(.subheadline.weight(.medium))
             if unit?.score != nil {
                 Button("恢复整部评分") { scoreText = ""; updateUnit { $0.score = nil; $0.scoreCleared = false } }
-                    .font(.caption).padding(.vertical,6)
+                    .font(.subheadline).frame(minHeight:44)
             } else {
-                Text("继承整部评分" + (record?.score.map { " · " + ($0 * 10).formatted(.number.precision(.fractionLength(0...1))) } ?? " · 未评分"))
+                Text("继承整部评分")
                     .font(.caption).foregroundStyle(theme.secondary.color)
             }
         }
+    }
+    private var trackingStatusControl: some View {
+        HStack(spacing:16) {
+                Text("状态")
+                Spacer(minLength:8)
+                Menu {
+                    Picker("状态",selection:Binding(get:{ unit?.status ?? record?.status ?? "计划中" },set:{ value in
+                        if isTV { updateUnit { $0.setStatus(value) } } else { record?.status = value; updateDirtyState() }
+                    })) { ForEach(["计划中","进行中","已完成","已暂停","已放弃","重温中"],id:\.self) { StatusMenuLabel(status:$0).tag($0) } }
+                } label: { HStack(spacing:4) { StatusBadge(text:unit?.status ?? record?.status ?? "计划中"); Image(systemName:"chevron.down").font(.caption2) } }
+                .frame(minHeight:44)
+                .tint(StatusAppearance(unit?.status ?? record?.status ?? "计划中").ink(dark:theme.dark))
+            }.font(.subheadline)
     }
     private var recording: some View {
         VStack(alignment:.leading,spacing:10) {
@@ -649,84 +732,55 @@ struct WorkSheet: View {
                 }
                 if let overview = artwork.seasons.first(where:{ $0.number == season })?.overview,
                    !overview.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
-                    ExpandableSynopsis(text:MediaLanguage.plainText(overview),ink:theme.secondary.color)
+                    ExpandableSynopsis(text:MediaLanguage.plainText(overview),lineLimit:3,ink:theme.secondary.color)
                 }
                 platformRatingsPanel(season:season)
                 Divider()
-                ViewThatFits(in:.horizontal) {
-                    HStack(alignment:.center,spacing:16) {
-                        seasonRatingLabel
-                        seasonRatingControl
-                    }
-                    VStack(alignment:.leading,spacing:8) {
-                        seasonRatingLabel
-                        seasonRatingControl
-                    }
-                }
+                trackingStatusControl
+                DetailControlRow { seasonRatingLabel } control: { seasonRatingControl }
                 Divider()
             }
-            HStack(spacing:16) {
-                Text("状态")
-                Menu {
-                    Picker("状态",selection:Binding(get:{ unit?.status ?? record?.status ?? "计划中" },set:{ value in
-                        if isTV { updateUnit { $0.setStatus(value) } } else { record?.status = value; updateDirtyState() }
-                    })) { ForEach(["计划中","进行中","已完成","已暂停","已放弃","重温中"],id:\.self) { StatusMenuLabel(status:$0).tag($0) } }
-                } label: { HStack(spacing:4) { StatusBadge(text:unit?.status ?? record?.status ?? "计划中"); Image(systemName:"chevron.down").font(.caption2) } }
-                .tint(StatusAppearance(unit?.status ?? record?.status ?? "计划中").ink(dark:theme.dark))
-            }.font(.subheadline)
+            if !isTV { trackingStatusControl }
             if isTV && unit != nil {
-                DetailControlRow {
-                    HStack(spacing:8) {
-                    Text("看到第").font(.subheadline)
-                    TextField("0",value:Binding(get:{ unit?.progress ?? 0 },set:{ value in
-                        guard value >= 0, value <= (unit?.total ?? 100000) else { operationError = "请输入本季范围内的集数。"; return }
-                        updateUnit { $0.markThrough(value) }; operationError = nil
-                    }),format:.number.grouping(.never)).keyboardType(.numberPad).multilineTextAlignment(.center)
-                        .frame(width:64).padding(.vertical,8).background(theme.raised.color,in:.rect(cornerRadius:8)).accessibilityLabel("本季已看集数")
-                    Text("集" + (unit?.total.map { " / 共 \($0) 集" } ?? "")).font(.subheadline).foregroundStyle(theme.secondary.color)
-                    }
-                } control: {
-                    if let total = unit?.total {
-                        Button("本季看完") { updateUnit { $0.markThrough(total) } }
-                            .font(.subheadline).buttonStyle(.glass).frame(minHeight:44)
-                    }
-                }
-                if let total = unit?.total, total > 0 {
-                    ProgressView(value:Double(min(unit?.progress ?? 0,total)),total:Double(total))
-                        .tint(theme.accent.color).accessibilityLabel("本季观看进度")
+                TQCounter(title:"本季已看集数",value:Binding(get:{ unit?.progress ?? 0 },set:{ value in
+                    guard value >= 0, value <= (unit?.total ?? 100000) else { operationError = "请输入本季范围内的集数。"; return }
+                    updateUnit { $0.markThrough(value) }; operationError = nil
+                }),range:0...(unit?.total ?? 100000),unit:"集",total:unit?.total)
+                if let total = unit?.total {
+                    Button("本季看完",systemImage:"checkmark") { updateUnit { $0.markThrough(total) } }
+                        .font(.subheadline).buttonStyle(.glass).frame(maxWidth:.infinity,alignment:.trailing)
                 }
             } else if work.kind == .manga {
-                ThemedStepper("已读 \(record?.progress ?? 0) 话",value:Binding(get:{ record?.progress ?? 0 },set:{ record?.progress = $0; updateDirtyState() }),in:0...100000,theme:theme)
-                ThemedStepper("已读 \(record?.volumes ?? 0) 卷",value:Binding(get:{ record?.volumes ?? 0 },set:{ record?.volumes = $0; updateDirtyState() }),in:0...10000,theme:theme)
+                Divider()
+                TQCounter(title:"已读话数",value:Binding(get:{ record?.progress ?? 0 },set:{ record?.progress = min(100000,max(0,$0)); updateDirtyState() }),range:0...100000,unit:"话")
+                TQCounter(title:"已读卷数",value:Binding(get:{ record?.volumes ?? 0 },set:{ record?.volumes = min(10000,max(0,$0)); updateDirtyState() }),range:0...10000,unit:"卷")
             }
-        }.padding(18)
-            .background(theme.card.color,in:.rect(cornerRadius:20))
-            .overlay { RoundedRectangle(cornerRadius:20).strokeBorder(Color.primary.opacity(0.06),lineWidth:0.5) }
+        }.tqCard(theme.card.color)
     }
     private var episodeGallery: some View {
         VStack(alignment:.leading,spacing:12) {
-            HStack { Text("剧集").font(.headline); Spacer(); if !visibleEpisodes.isEmpty { Text("\(visibleEpisodes.count) 集").font(.caption).foregroundStyle(theme.secondary.color) } }
-            if episodesLoading { ProgressView("加载剧集…") }
-            if let error = episodeError { Text(error).font(.caption).foregroundStyle(theme.secondary.color) }
+            TQSectionHeader("剧集",detail:visibleEpisodes.isEmpty ? nil : "\(visibleEpisodes.count) 集")
+            if episodesLoading { ProgressView("加载剧集…").frame(maxWidth:.infinity,minHeight:120) }
+            if let error = episodeError { TQBanner(kind:.warning,message:error) }
             EpisodeStrip(episodes:visibleEpisodes,cacheOwner:artworkSource.id,transitionNamespace:browserTransition,play:infuseEnabled ? { openInfuse(season:$0.season,episode:$0.number) } : nil,select:{ selectedEpisode = $0 }).id(activeUnitID)
             if visibleEpisodes.isEmpty && !episodesLoading {
                 if unit?.scopeConfirmed == true { Text("暂无剧集资料").font(.caption).foregroundStyle(theme.secondary.color) }
-                else { Button("在平台关联中选择对应季") { section = "平台关联" }.font(.caption) }
+                else { TQBanner(kind:.info,message:"尚未确认季对应范围",actionTitle:"在平台关联中选择对应季",action:{ section = "平台关联" }) }
             }
         }
     }
     private var stills: some View {
         VStack(alignment:.leading,spacing:12) {
-            Text("剧照").font(.headline)
+            TQSectionHeader("剧照",detail:"\(artwork.images.count) 张")
             ScrollView(.horizontal) { LazyHStack(spacing:12) { ForEach(artwork.images) { image in
-                Button { gallerySelection = image } label: { CachedArtwork(address:image.url,cacheOwner:artworkSource.id).frame(width:stillCardWidth,height:stillCardWidth * 9 / 16).clipShape(.rect(cornerRadius:12)) }.buttonStyle(.plain)
+                Button { gallerySelection = image } label: { CachedArtwork(address:image.url,cacheOwner:artworkSource.id).frame(width:stillCardWidth,height:stillCardWidth * 9 / 16).clipShape(.rect(cornerRadius:14)) }.buttonStyle(.plain)
                     .id(image.id)
                     .matchedTransitionSource(id:image.id,in:browserTransition)
             } }.scrollTargetLayout() }
                 .onGeometryChange(for:CGFloat.self,of:{ $0.size.width }) { stillViewport = $0 }
                 .simultaneousGesture(MagnifyGesture().updating($stillPinch) { value,state,_ in state = value.magnification }
                     .onEnded { stillWidth = min(440,max(120,stillWidth * $0.magnification)) })
-                .scrollIndicators(.hidden)
+                .horizontalShelfScrolling()
         }
     }
     private var associations: some View {
@@ -734,14 +788,18 @@ struct WorkSheet: View {
             LazyVStack(alignment:.leading,spacing:24) {
                 VStack(alignment:.leading,spacing:10) {
                     AdaptiveControls {
-                        Button("自动匹配所有平台") { matchingTask = Task { await findAssociations() } }.buttonStyle(.glass).disabled(busy)
+                        Button("自动匹配所有平台") { matchingTask = Task { await findAssociations() } }.artworkPrimaryButton(theme).disabled(busy)
                         Button("重新匹配") { matchingTask = Task { await findAssociations(replace:true) } }.buttonStyle(.glass).disabled(busy)
                         if busy { Button("取消") { cancelAssociationMatching() } }
                     }
                     if busy { ProgressView("正在匹配…") }
                     if let associationNotice { Text(associationNotice).font(.caption).foregroundStyle(theme.secondary.color) }
+                    Button { showingAssociationHelp = true } label: {
+                        Image(systemName:"info.circle").frame(width:44,height:44)
+                    }.accessibilityLabel("关联说明").popover(isPresented:$showingAssociationHelp) {
                     Text("关联自动保存。AI 按 TMDB 季匹配；重新匹配会刷新资料并整体替换现有关联，保留评分与观看记录。无条目平台禁用同步并跳过整体匹配，可在该平台下匹配。")
-                        .font(.caption).foregroundStyle(theme.secondary.color)
+                        .font(.caption).foregroundStyle(theme.secondary.color).padding().frame(idealWidth:280).presentationCompactAdaptation(.popover)
+                    }
                 }
                 ForEach(platforms) { platform in
                     Section {
@@ -777,50 +835,42 @@ struct WorkSheet: View {
                                 let hasEntry = record?.links[platform.rawValue] != nil || record?.platformLinks?.contains(where:{ $0.target.source == platform }) == true
                                 if !hasEntry || ![Catalog.tmdb,.trakt].contains(platform) {
                                     Button { editingAssociationID = nil; matchingPlatform = platform } label: {
-                                        Label("添加条目",systemImage:"plus")
-                                    }.tint(.blue).disabled(busy)
+                                        Label("添加条目",systemImage:"plus").labelStyle(.iconOnly).frame(width:44,height:44)
+                                    }.matchedTransitionSource(id:"match:\(platform.rawValue)",in:browserTransition).disabled(busy)
                                 }
                                 if hasEntry {
                                     Button("重新匹配") { matchingTask = Task { await findAssociations(replace:true,only:platform) } }
-                                        .tint(.orange).disabled(busy)
+                                        .disabled(busy)
                                 } else {
                                     Button("匹配") { matchingTask = Task { await findAssociations(only:platform) } }
-                                        .tint(.indigo).disabled(busy)
+                                        .disabled(busy)
                                     if record?.hasNoEntry(platform) != true {
-                                        Button("设为无条目") {
-                                            let previous = record
-                                            record?.setNoEntry(platform)
-                                            if !persistAssociations() { record = previous }
-                                        }.tint(.red).disabled(busy)
+                                        Menu { Button("设为无条目",role:.destructive) {
+                                            Task {
+                                                guard !busy else { return }
+                                                let previous = record
+                                                record?.setNoEntry(platform)
+                                                if !(await persistAssociations()) { record = previous }
+                                            }
+                                        } } label: { Image(systemName:"ellipsis").frame(width:44,height:44) }.accessibilityLabel("平台操作").disabled(busy)
                                     }
                                 }
                             }.font(.subheadline).buttonStyle(.borderless)
-                        }.matchedTransitionSource(id:"match:\(platform.rawValue)",in:browserTransition)
+                        }
                     }
                 }
 
-                VStack(alignment:.leading,spacing:8) {
-                    Button("清除本作缓存",role:.destructive) { clearingCache = true }
-                        .foregroundStyle(.red).tint(.red).buttonStyle(.borderless).frame(minHeight:44)
-                    Text("忘记元数据、季资料和全部绑定，从本次进入详情的来源重新获取。")
-                        .font(.caption).foregroundStyle(theme.secondary.color)
-                }
             }.padding(ShelfLayout.pageInset)
         }
     }
     private func associationCard<Content:View>(@ViewBuilder content:() -> Content) -> some View {
         VStack(alignment:.leading,spacing:12,content:content)
-            .frame(maxWidth:.infinity,alignment:.leading)
-            .padding(16)
-            .background(theme.card.color,in:.rect(cornerRadius:18))
-            .overlay { RoundedRectangle(cornerRadius:18).strokeBorder(Color.primary.opacity(0.07),lineWidth:0.5) }
+            .tqCard(theme.card.color)
     }
     private func associationHeading(_ target:Work) -> some View {
         VStack(alignment:.leading,spacing:4) {
             Text(tracker.display(target).title).font(.headline).fixedSize(horizontal:false,vertical:true)
-            if let url = target.catalogURL {
-                Link(destination:url) { Label("查看平台条目",systemImage:"arrow.up.right").font(.subheadline).frame(minHeight:44) }
-            }
+
         }
     }
     private func sortedAssociations(_ platform:Catalog) -> [PlatformAssociation] {
@@ -841,9 +891,9 @@ struct WorkSheet: View {
                 Text("对应范围").font(.subheadline)
                 Spacer(minLength:8)
                 Menu {
-                    Button("整部作品") { setManualScope(link,season:nil) }
+                    Button("整部作品") { Task { await setManualScope(link,season:nil) } }
                     ForEach(units) { value in
-                        Button(value.title) { setManualScope(link,season:value.season) }
+                        Button(value.title) { Task { await setManualScope(link,season:value.season) } }
                     }
                 } label: {
                     HStack(spacing:6) {
@@ -855,7 +905,7 @@ struct WorkSheet: View {
                 .accessibilityLabel("对应范围，\(link.title)")
             }
             if let map = link.mapping {
-                Text(map.reason).font(.caption).foregroundStyle(theme.secondary.color)
+                ExpandableSynopsis(text:map.reason,lineLimit:3,ink:theme.secondary.color)
                 Text(record?.mappingRatingError(link) ?? ("评分：" + (record?.effectiveRating(for:link).source ?? ""))).font(.caption).foregroundStyle(theme.secondary.color)
                 Text(map.matchedEpisodeCount == 0 ? "进度：集匹配 0 集" : map.complete ? "进度：已映射 \(map.matchedEpisodeCount) 集" : "进度：部分匹配 · 已映射 \(map.matchedEpisodeCount) 集")
                     .font(.caption).foregroundStyle(map.matchedEpisodeCount == 0 ? .red : map.complete ? theme.secondary.color : .yellow)
@@ -864,13 +914,13 @@ struct WorkSheet: View {
             }
             AdaptiveControls {
                 Button("编辑集对应",systemImage:"list.number") { editingMapping = link }
-                    .buttonStyle(.bordered).tint(.blue).disabled(busy)
+                    .buttonStyle(.glass).disabled(busy)
                     .matchedTransitionSource(id:"mapping:\(link.id)",in:browserTransition)
                 Button("AI 补全集对应",systemImage:"sparkles") {
                     episodeMatchingID = link.id
                     matchNotes[link.target.source.rawValue] = "准备复核季归属与集对应…"
                     matchingTask = Task { await findAssociations(only:link.target.source,selected:[link.target]) }
-                }.buttonStyle(.bordered).tint(.indigo).disabled(busy)
+                }.buttonStyle(.glass).disabled(busy)
             }
             if episodeMatchingID == link.id, let note = matchNotes[link.target.source.rawValue] {
                 HStack(alignment:.top,spacing:8) {
@@ -881,29 +931,35 @@ struct WorkSheet: View {
         }
     }
     private func associationDeleteButton(_ target:Work) -> some View {
-        Button(role:.destructive) { pendingAssociationRemoval = target } label: {
-            Image(systemName:"trash").foregroundStyle(.red).frame(width:44,height:44)
-        }.buttonStyle(.plain).accessibilityLabel("删除匹配：" + target.title).disabled(busy)
+        Menu {
+            if let url = target.catalogURL { Link("在平台中查看",destination:url) }
+            Button("删除匹配",role:.destructive) { pendingAssociationRemoval = target }
+                .accessibilityLabel("删除匹配：" + target.title).disabled(busy)
+        } label: {
+            Image(systemName:"ellipsis").frame(width:44,height:44)
+        }.accessibilityLabel("条目操作")
+
     }
-    private func removeAssociation(_ target:Work) {
+    private func removeAssociation(_ target:Work) async {
+        guard !busy else { return }
         let previous = record
         record?.platformLinks?.removeAll { $0.target.id == target.id }
         record?.links[target.source.rawValue] = record?.platformLinks?.first(where:{ $0.target.source == target.source })?.target
         record?.retiredAssociationIDs = (record?.retiredAssociationIDs ?? []).union([target.id])
-        if !persistAssociations() { record = previous }
+        if !(await persistAssociations()) { record = previous }
     }
-    private func changeAssociation(_ id:String,_ change:(inout PlatformAssociation)->Void) {
-        guard let index = record?.platformLinks?.firstIndex(where:{ $0.id == id }) else { return }
-        matchingRevision = UUID(); matchingTask?.cancel(); busy = false; matchingInProgress = false
+    private func changeAssociation(_ id:String,_ change:(inout PlatformAssociation)->Void) async {
+        guard !busy || matchingInProgress, let index = record?.platformLinks?.firstIndex(where:{ $0.id == id }) else { return }
+        if matchingInProgress { cancelAssociationMatching() }
         let previous = record
-        change(&record!.platformLinks![index]); if !persistAssociations() { record = previous }
+        change(&record!.platformLinks![index]); if !(await persistAssociations()) { record = previous }
     }
     private func associationSnapshot(_ record:TrackingRecord) -> String {
         (record.platformLinks ?? []).map { "\($0.id)|\($0.scope.rawValue)|\($0.season)|\($0.mapping?.revision.uuidString ?? "legacy")" }.sorted().joined(separator:";")
         + (record.noEntryPlatforms ?? []).sorted().joined(separator:",")
     }
-    private func setManualScope(_ link:PlatformAssociation,season:Int?) {
-        changeAssociation(link.id) { association in
+    private func setManualScope(_ link:PlatformAssociation,season:Int?) async {
+        await changeAssociation(link.id) { association in
             association.scope = season == nil ? .whole : .season; association.season = season ?? 1
             association.mapping = ContentMapping(tmdbID:artworkSource.remoteID,confirmed:true,
                 seasons:season.map { [$0] } ?? units.filter { $0.season > 0 }.map(\.season),manual:true,
@@ -937,11 +993,14 @@ struct WorkSheet: View {
                 guard let candidate else { throw APIError.message("未确认 TMDB 对应作品") }
                 let previous = record
                 _ = record?.setPlatformAssociation(candidate)
-                if await persistAssociationsAsync() { applyTMDB(candidate,automatic:true) } else { record = previous }
+                if await persistAssociations(onStaged:nil) {
+                    guard matchingRevision == revision else { return }
+                    await applyTMDB(candidate,automatic:true)
+                } else { record = previous }
             } catch let error as NoMatchingEntry {
                 guard !Task.isCancelled, matchingRevision == revision else { return }
                 let previous = record; record?.setNoEntry(.tmdb)
-                if await persistAssociationsAsync() { matchNotes["tmdb"] = error.localizedDescription } else { record = previous }
+                if await persistAssociations(onStaged:nil) { matchNotes["tmdb"] = error.localizedDescription } else { record = previous }
             } catch { if matchingRevision == revision { matchNotes["tmdb"] = "匹配失败：" + error.localizedDescription } }
             return
         }
@@ -1003,7 +1062,7 @@ struct WorkSheet: View {
                     let previous = record
                     let priorStoredSnapshot = expectedStoredSnapshot, priorStoredLinks = expectedStoredLinks
                     record = draft
-                    guard await persistAssociationsAsync(onStaged:{ saved in
+                    guard await persistAssociations(onStaged:{ saved in
                         expectedStoredSnapshot = associationSnapshot(saved); expectedStoredLinks = saved.links.mapValues(\.id)
                     }) else {
                         if matchingRevision == revision, record.map(associationSnapshot) == associationSnapshot(draft) {
@@ -1037,16 +1096,14 @@ struct WorkSheet: View {
             associationNotice = message
         }
     }
-    @discardableResult private func persistAssociations() -> Bool {
-        guard let record else { return false }
-        tracker.saveAssociations(record)
-        if let error = tracker.message { operationError = error; return false }
-        if dirty { updateDirtyState() }
-        return true
+    @discardableResult private func persistAssociations() async -> Bool {
+        guard !busy else { return false }
+        busy = true; defer { busy = false }
+        return await persistAssociations(onStaged:nil)
     }
-    @discardableResult private func persistAssociationsAsync(onStaged:((TrackingRecord) -> Void)? = nil) async -> Bool {
+    @discardableResult private func persistAssociations(onStaged:((TrackingRecord) -> Void)?) async -> Bool {
         guard let record else { return false }
-        guard await tracker.saveAssociationsAsync(record,onStaged:onStaged) else { operationError = tracker.message; return false }
+        guard await tracker.saveAssociations(record,onStaged:onStaged) else { operationError = tracker.message; return false }
         if dirty { updateDirtyState() }
         return true
     }
@@ -1055,9 +1112,11 @@ struct WorkSheet: View {
         change(&record!.viewingUnits![index]); updateDirtyState()
     }
     private func selectUnit(_ id:String) { matchNotes = [:]; associationNotice = nil; activeUnitID = id; scoreText = (isTV ? unit?.score : record?.score).map { ($0 * 10).formatted(.number.locale(Locale(identifier:"en_US_POSIX"))) } ?? ""; if dirty { updateDirtyState() } }
-    @discardableResult private func saveTitle() -> Bool {
+    @discardableResult private func saveTitle() async -> Bool {
         guard titleText != displayed.title else { return true }
-        let success = tracker.setTitle(titleText,for:record?.work ?? work)
+        guard !busy else { return false }
+        busy = true; defer { busy = false }
+        let success = await tracker.setTitle(titleText,for:record?.work ?? work)
         if !success { operationError = tracker.message }
         return success
     }
@@ -1094,7 +1153,7 @@ struct WorkSheet: View {
             do {
                 if everywhere { try await tracker.removeEverywhere(saved) }
                 else {
-                    tracker.message = nil; tracker.deleteRecords([saved.id])
+                    tracker.message = nil; await tracker.deleteRecords([saved.id])
                     if let error = tracker.message { throw APIError.message(error) }
                 }
                 dirty = false; close()
@@ -1119,6 +1178,7 @@ struct WorkSheet: View {
                 self.record = tracker.libraryRecord(for:record.work) ?? record
                 savedRecord = self.record
                 dirty = false
+                savedFeedback += 1
                 if closeAfter { close() }
             }
         }
@@ -1193,23 +1253,29 @@ struct WorkSheet: View {
             do {
                 let fresh = try await CatalogAPI.shared.tmdbDetails(id:Int(selected.remoteID) ?? 0,kind:selected.kind)
                 try Task.checkCancellation(); guard revision == tmdbRevision else { return }
-                applyTMDB(fresh)
+                await applyTMDB(fresh)
             } catch { if !Task.isCancelled && revision == tmdbRevision { operationError = error.localizedDescription } }
         }
     }
-    private func applyTMDB(_ target:Work, automatic:Bool = false) {
+    private func applyTMDB(_ target:Work, automatic:Bool = false) async {
         guard var current = record else { return }
         let previous = current.work
+        let previousTitle = displayed.title
+        let revision = tmdbRevision
         _ = current.setPlatformAssociation(target)
-        tracker.saveAssociations(current,metadataRefresh:automatic)
-        guard tracker.message == nil else { operationError = tracker.message; return }
+        guard await tracker.saveAssociations(current,metadataRefresh:automatic,transferringManualTitleFrom:previous) else {
+            operationError = tracker.message
+            return
+        }
+        guard !Task.isCancelled, revision == tmdbRevision, let latest = record, latest.work.id == previous.id else { return }
         do {
-            let manual = tracker.titleTranslation(previous)
-
+            current = latest
+            _ = current.setPlatformAssociation(target)
             current = try LibraryIdentity.canonical(current,using:target)
             if let savedRecord { self.savedRecord = try LibraryIdentity.canonical(savedRecord,using:target) }
-            if let manual, manual.origin == "手动" { tracker.setTitle(manual.text,for:target,touchRecord:false) }
-            record = current; titleText = displayed.title
+            let preserveTitle = !titleText.isEmpty && titleText != previousTitle && titleText != displayed.title
+            record = current
+            if !preserveTitle { titleText = displayed.title }
             if previous.id != target.id {
                 artwork = MediaArtwork(); episodes = []; episodeMetadata = [:]; artworkRevision = UUID()
             }
@@ -1220,7 +1286,15 @@ struct WorkSheet: View {
     private func startTMDB(forceAI:Bool = false,refreshSource:Bool = false) {
         guard record?.hasNoEntry(.tmdb) != true else { return }
         if !forceAI && !refreshSource, let target = record?.work.source == .tmdb ? record?.work : record?.links["tmdb"] {
-            if record?.work.id != target.id { applyTMDB(target,automatic:true) }
+            if record?.work.id != target.id {
+                tmdbTask?.cancel(); tmdbRevision = UUID()
+                let revision = tmdbRevision
+                resolvingTMDB = true
+                tmdbTask = Task {
+                    defer { if revision == tmdbRevision { resolvingTMDB = false } }
+                    await applyTMDB(target,automatic:true)
+                }
+            }
             return
         }
         tmdbTask?.cancel(); tmdbRevision = UUID()
@@ -1233,7 +1307,8 @@ struct WorkSheet: View {
                     let fresh = try await CatalogAPI.shared.details(work)
                     try Task.checkCancellation(); guard revision == tmdbRevision else { return }
                     let old = record?.work ?? work
-                    tracker.refreshWorkMetadata(fresh,replacing:old)
+                    guard await tracker.refreshWorkMetadata(fresh,replacing:old) else { operationError = tracker.message; return }
+                    try Task.checkCancellation(); guard revision == tmdbRevision else { return }
                     record?.work = fresh; record?.setPlatformAssociation(fresh)
                     savedRecord?.work = fresh; savedRecord?.setPlatformAssociation(fresh)
                     titleText = fresh.title; needsSourceRefresh = false
@@ -1247,17 +1322,20 @@ struct WorkSheet: View {
                 let candidate = try await MediaSearch.shared.matchTMDB(reference,linked:record?.links["tmdb"],forceAI:forceAI)
                 try Task.checkCancellation(); guard revision == tmdbRevision else { return }
                 guard let candidate else { operationError = "未找到 TMDB 对应作品，可修改搜索词手动匹配。"; return }
-                if forceAI { tmdbCandidate = candidate } else { applyTMDB(candidate,automatic:true) }
+                if forceAI { tmdbCandidate = candidate } else { await applyTMDB(candidate,automatic:true) }
             } catch { if !Task.isCancelled && revision == tmdbRevision { operationError = error.localizedDescription } }
         }
     }
-    private func clearCache() {
-        tmdbTask?.cancel(); matchingTask?.cancel(); tmdbRevision = UUID()
+    private func clearCache() async {
+        guard !busy || matchingInProgress else { return }
+        stopMatchingForClose()
+        tmdbRevision = UUID()
         guard let current = record else { return }
+        busy = true; defer { busy = false }
         let wasDirty = dirty
         let urls = artwork.images.map(\.url) + episodeMetadata.values.flatMap { $0.map(\.image) } + [current.work.image,current.work.backdrop ?? "",work.image] + current.links.values.map(\.image)
         do {
-            var fresh = try tracker.clearWorkCache(from:work,current:current.work)
+            var fresh = try await tracker.clearWorkCache(from:work,current:current.work)
             savedRecord = fresh
             if wasDirty {
                 fresh.score = current.score; fresh.scoreCleared = current.scoreCleared
@@ -1301,7 +1379,7 @@ struct WorkSheet: View {
 /// Compare actual line-limited and full text at the same width and font.
 struct ExpandableSynopsis: View {
     let text: String
-    var lineLimit = 10
+    var lineLimit = 5
     var ink: Color = .secondary
     @State private var expanded = false
     @State private var fullHeight: CGFloat = 0
@@ -1322,7 +1400,7 @@ struct ExpandableSynopsis: View {
                         .onGeometryChange(for:CGFloat.self,of:{ $0.size.height },action:{ fullHeight = $0 })
                         .hidden().accessibilityHidden(true)
                 }
-            if overflows { Button(expanded ? "收起" : "展开") { expanded.toggle() }.font(.caption) }
+            if overflows { Button(expanded ? "收起" : "更多") { expanded.toggle() }.frame(minWidth:44,minHeight:44) }
         }.onChange(of:text) { _,_ in expanded = false }
             .onChange(of:overflows) { _,value in if !value { expanded = false } }
     }
@@ -1354,7 +1432,7 @@ struct PlatformRatingLayout: Layout {
         var contentWidth: CGFloat = 0
         for subview in subviews {
             let ideal = subview.sizeThatFits(.unspecified)
-            let size = ideal
+            let size = ideal.width <= width ? ideal : subview.sizeThatFits(ProposedViewSize(width:width,height:nil))
             if x > 0 && x + size.width > width {
                 x = 0; y += rowHeight + spacing; rowHeight = 0
             }
@@ -1372,24 +1450,26 @@ struct DeliveryView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(TrackingStore.self) private var tracker
     @State private var retrying = false
+    private func retryAll() {
+        Task { retrying = true; defer { retrying = false }; await tracker.retry() }
+    }
     var body: some View {
         List {
-            Section {
-                AdaptiveControls {
-                    Button(retrying ? "正在重试…" : "重试未完成项") { Task { retrying = true; defer { retrying = false }; await tracker.retry() } }
-                        .disabled(retrying || !tracker.backup.deliveries.contains(where:{ $0.isPending }))
-                    Button("清除错误计数") { tracker.clearDeliveryErrorCount() }.disabled(tracker.deliveryErrorCount == 0)
-                }
-                .buttonStyle(.borderless)
+            let pending = tracker.backup.deliveries.filter(\.isPending).count
+            if pending > 0 {
+                TQBanner(kind:.warning,message:"\(pending) 项未完成",actionTitle:"全部重试",action:retryAll)
+                    .disabled(retrying)
             }
-            if tracker.backup.deliveries.isEmpty { Text("暂无同步记录").foregroundStyle(.secondary) }
+            if tracker.backup.deliveries.isEmpty {
+                ContentUnavailableView("暂无同步记录",systemImage:"clock.arrow.circlepath")
+            }
             ForEach(tracker.backup.deliveries.reversed()) { job in
                 DisclosureGroup {
                     Text(job.contents.isEmpty ? "旧版任务未保存字段快照" : job.contents)
                         .font(.subheadline).textSelection(.enabled)
                     Text("目标：\(job.target.source.title) · \(job.target.remoteID)").font(.caption).foregroundStyle(.secondary)
                     if let error = job.errorDetail ?? (job.isError ? job.state : nil) {
-                        Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                        TQBanner(kind:.error,message:error)
                     }
                     ForEach(job.attempts ?? []) { attempt in
                         VStack(alignment:.leading,spacing:8) {
@@ -1410,12 +1490,21 @@ struct DeliveryView: View {
                     }
                 } label: {
                     VStack(alignment:.leading,spacing:6) {
-                        Text(job.target.title).font(.headline)
+                        Label(job.target.title,systemImage:job.isError ? "exclamationmark.circle.fill" : job.isPending ? "clock" : "checkmark.circle.fill").font(.headline)
                         Text("\(job.target.source.title) · \(job.state)").font(.subheadline).foregroundStyle(job.isError ? Color.red : .secondary)
                         Text(job.contents).font(.caption).foregroundStyle(.secondary).lineLimit(3)
                         Text(job.date,format:.dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary)
                     }.padding(.vertical,4)
+                }.swipeActions {
+                    if job.isPending { Button("重试") { Task { retrying = true; defer { retrying = false }; await tracker.retry(deliveryIDs:[job.id]) } }.disabled(retrying) }
                 }
+            }
+        }.listStyle(.insetGrouped).toolbar {
+            ToolbarItem(placement:.primaryAction) {
+                Menu {                    Button(retrying ? "正在重试…" : "重试未完成项",action:retryAll)
+                        .disabled(retrying || !tracker.backup.deliveries.contains(where:{ $0.isPending }))
+                    Button("清除错误计数") { Task { await tracker.clearDeliveryErrorCount() } }.disabled(tracker.deliveryErrorCount == 0)
+                } label: { Image(systemName:"ellipsis").accessibilityLabel("同步记录操作") }
             }
         }.navigationTitle("同步记录").inlineNavigationTitle()
     }
@@ -1436,29 +1525,6 @@ private struct DetailControlRow<Label:View,Control:View>: View {
                 control()
             }.frame(maxWidth:.infinity,alignment:.leading)
         }
-    }
-}
-
-private struct RatingInput: View {
-    @Binding var text: String
-    let label: String
-    @Environment(\.browserTheme) private var theme
-    @FocusState private var focused: Bool
-    @ScaledMetric(relativeTo:.body) private var inputWidth: CGFloat = 76
-    var body: some View {
-        HStack(spacing:8) {
-            Image(systemName:"star.fill").foregroundStyle((theme?.accent.color ?? Color.accentColor)).accessibilityHidden(true)
-            TextField("未评分",text:$text)
-                .font(.body.weight(.semibold)).monospacedDigit()
-                .keyboardType(.decimalPad).multilineTextAlignment(.center).frame(width:min(130,inputWidth))
-                .focused($focused).accessibilityLabel(label).accessibilityHint("输入大于零、不超过一百分的评分")
-            Text("/ 100").font(.caption).foregroundStyle(.secondary)
-        }
-        .padding(.horizontal,12).frame(minHeight:44)
-        .foregroundStyle(theme?.primary.color ?? .primary)
-        .background(theme?.raised.color ?? Color.secondary.opacity(0.08),in:.rect(cornerRadius:10))
-        .overlay { RoundedRectangle(cornerRadius:10).strokeBorder((theme?.accent.color ?? Color.accentColor).opacity(focused ? 0.8 : 0.3),lineWidth:focused ? 2 : 1) }
-        .contentShape(.rect(cornerRadius:10)).onTapGesture { focused = true }
     }
 }
 
@@ -1498,42 +1564,5 @@ private struct SheetDismissGuard: UIViewControllerRepresentable {
         func presentationControllerDidDismiss(_ presentationController:UIPresentationController) {
             previousDelegate?.presentationControllerDidDismiss?(presentationController)
         }
-    }
-}
-
-struct DetailPrimaryButtonStyle: ButtonStyle {
-    let theme: ArtworkTheme
-    @Environment(\.isEnabled) private var enabled
-    func makeBody(configuration:Configuration) -> some View {
-        configuration.label.fontWeight(.semibold)
-            .foregroundStyle(theme.canvas.color)
-            .padding(.horizontal,14).padding(.vertical,10)
-            .background(theme.accent.color,in:Capsule())
-            .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
-    }
-}
-
-private struct ThemedStepper: View {
-    let title:String
-    @Binding var value:Int
-    let range:ClosedRange<Int>
-    let theme:ArtworkTheme
-    init(_ title:String,value:Binding<Int>,in range:ClosedRange<Int>,theme:ArtworkTheme) {
-        self.title = title; self._value = value; self.range = range; self.theme = theme
-    }
-    var body:some View {
-        HStack {
-            Text(title).foregroundStyle(theme.primary.color)
-            Spacer()
-            HStack(spacing:0) {
-                Button { value -= 1 } label: { Image(systemName:"minus").frame(width:44,height:44) }
-                    .disabled(value <= range.lowerBound).accessibilityLabel("减少" + title)
-                Rectangle().fill(theme.secondary.color.opacity(0.25)).frame(width:1,height:20)
-                Button { value += 1 } label: { Image(systemName:"plus").frame(width:44,height:44) }
-                    .disabled(value >= range.upperBound).accessibilityLabel("增加" + title)
-            }.buttonStyle(.borderless).foregroundStyle(theme.accent.color)
-                .background(theme.raised.color,in:.rect(cornerRadius:10))
-                .overlay { RoundedRectangle(cornerRadius:10).strokeBorder(theme.secondary.color.opacity(0.3)) }
-        }.accessibilityElement(children:.contain)
     }
 }

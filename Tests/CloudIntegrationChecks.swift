@@ -346,7 +346,7 @@ final class CloudS3Server:URLProtocol, @unchecked Sendable {
         let admitted = await e.save(TrackingRecord(work:admission))
         check(admitted,"Admission commits locally")
         try await Task.sleep(for:.milliseconds(250))
-        let associated = await e.saveAssociationsAsync(e.record(admission))
+        let associated = await e.saveAssociations(e.record(admission))
         let associationTime = Date()
         let debounced = await waitForSync(se,after:startupSuccess,timeout:.seconds(14))
         check(associated && debounced && (se.lastSuccess?.timeIntervalSince(associationTime) ?? 0) >= 9.9,

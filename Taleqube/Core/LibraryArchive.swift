@@ -58,7 +58,17 @@ enum LibraryArchive {
         throw APIError.message("仅支持当前 Taleqube 备份格式")
     }
     static func prepare(_ data:Data,password:String = "") throws -> PreparedApplicationImport {
-        PreparedApplicationImport(archive:try decode(data,password:password))
+        var archive = try decode(data,password:password)
+        guard archive.backup.version == 1, archive.backup.records.allSatisfy({ $0.key == $0.value.id }) else {
+            throw APIError.message("备份作品标识不匹配")
+        }
+        for id in Array(archive.backup.records.keys) {
+            archive.backup.records[id]?.prepareUnits()
+        }
+        archive.backup.fillMissingLibraryDates()
+        archive.backup.history = archive.history
+        archive.backup.recommendations = archive.recommendations
+        return PreparedApplicationImport(archive:archive)
     }
     static func encode(_ archive:ApplicationArchive,password:String = "") throws -> Data {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

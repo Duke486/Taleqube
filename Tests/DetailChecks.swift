@@ -37,10 +37,10 @@ import Foundation
         // Seed through the persisted content graph using a valid TMDB identity.
         let seeded = await store.save(record)
         check(seeded,"Season status fixture saves through the production persistence path")
-        store.updateStatus([tv.id],to:"已暂停")
+        await store.updateStatus([tv.id],to:"已暂停")
         let updated = store.backup.records[tv.id]!
         check(updated.viewingUnits?[0].trackingUpdatedAt == early && updated.viewingUnits?[1].status == "已暂停","Bulk status leaves unchanged seasons untouched and updates changed seasons")
-        store.updateStatus([tv.id],to:"已暂停")
+        await store.updateStatus([tv.id],to:"已暂停")
         check(store.backup.records[tv.id]?.modifiedAt == updated.modifiedAt,"Repeated bulk status preserves work modified date")
         print("Passed \(count) detail checks")
     }

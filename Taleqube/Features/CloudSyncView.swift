@@ -25,17 +25,28 @@ struct CloudSyncView:View {
     var body:some View {
         Form {
             Section("同步状态") {
-                LabeledContent("状态",value:sync.running ? "正在同步…" : sync.error != nil ? "同步未完成" : !sync.configuration.enabled ? "未启用" : "已启用")
-                if sync.running { ProgressView() }
-                if let date = sync.lastSuccess { LabeledContent("上次同步",value:date.formatted()) }
+                HStack(spacing:16) {
+                    Image(systemName:sync.running ? "arrow.triangle.2.circlepath.icloud" : sync.error != nil ? "exclamationmark.icloud" : sync.configuration.enabled ? "icloud" : "icloud.slash")
+                        .font(.largeTitle).foregroundStyle(sync.error == nil ? Color.accentColor : .orange)
+                        .symbolEffect(.rotate,isActive:sync.running)
+                    VStack(alignment:.leading,spacing:4) {
+                        Text(sync.running ? "正在同步…" : sync.error != nil ? "同步未完成" : !sync.configuration.enabled ? "未启用" : "已启用").font(.headline)
+                        if let date = sync.lastSuccess { Text("上次同步 " + date.formatted()).font(.footnote).foregroundStyle(.secondary) }
+                    }
+                }
                 if sync.configuration.enabled {
-                    Button("立即同步") { Task { await sync.synchronize() } }.disabled(sync.running || busy)
-                    Button("停用同步") { config = sync.configuration; config.enabled = false; saveSettings() }.disabled(sync.running || busy || !loaded)
+                    HStack {
+                        Button("立即同步") { Task { await sync.synchronize() } }.buttonStyle(.glassProminent).disabled(sync.running || busy)
+                        Spacer()
+                        Menu {
+                            Button("停用同步",role:.destructive) { config = sync.configuration; config.enabled = false; saveSettings() }.disabled(sync.running || busy || !loaded)
+                        } label: { Image(systemName:"ellipsis").frame(width:44,height:44) }.accessibilityLabel("同步操作")
+                    }
                 }
             }
             Section("添加设备") {
                 if sync.configuration.enabled && sync.encryptedLibraryID != nil {
-                    Button("复制同步加入码") {
+                    Button("复制同步加入码",systemImage:"doc.on.doc") {
                         do {
                             guard let key = try CloudKeyStore.load() else { throw S3Failure.message("本机没有恢复码") }
                             let value = S3SettingsTransfer(configuration:sync.configuration,access:try Credentials.readChecked("cloud.access"),secret:try Credentials.readChecked("cloud.secret"),recovery:try key.encoded())
@@ -44,9 +55,9 @@ struct CloudSyncView:View {
                         } catch { message = error.localizedDescription }
                     }.disabled(sync.running || busy)
                 }
-                Button("粘贴加入码或恢复码") { recoveryCode = ""; recoveryError = ""; showRecovery = true }
+                Button("粘贴加入码或恢复码",systemImage:"doc.on.clipboard") { recoveryCode = ""; recoveryError = ""; showRecovery = true }
                     .disabled(sync.running || busy)
-                if !message.isEmpty { Text(message).font(.caption) }
+                if !message.isEmpty { TQBanner(kind:.info,message:message) }
             }
             Section {
                 Button(sync.configuration.enabled ? "连接设置" : "手动设置同步") {
@@ -138,10 +149,10 @@ struct CloudSyncView:View {
                                 }
                                 Stepper("请求超时：\(Int(config.timeout)) 秒",value:$config.timeout,in:5...300,step:5)
                                 Stepper("并发请求上限：\(config.concurrentReqs)",value:$config.concurrentReqs,in:1...16)
-                                Toggle("TLS 证书验证",isOn:$config.tlsVerify)
-                                if !config.tlsVerify { Text("此连接已关闭证书验证").foregroundStyle(.orange) }
                             }
-                            Button("保存同步设置") { saveSettings() }.disabled(sync.running || busy || !loaded)
+                            Toggle("TLS 证书验证",isOn:$config.tlsVerify)
+                            if !config.tlsVerify { TQBanner(kind:.warning,message:"此连接已关闭证书验证") }
+                            Button("保存同步设置") { saveSettings() }.buttonStyle(.glassProminent).disabled(sync.running || busy || !loaded)
                             Button("复制全部 S3 设置（含密钥）") {
                                 let value = S3SettingsTransfer(configuration:config,access:access,secret:secret)
                                 Task {
@@ -164,7 +175,7 @@ struct CloudSyncView:View {
                                     catch { message = error.localizedDescription }
                                 }
                             }.disabled(sync.running || busy || !loaded)
-                            if !message.isEmpty { Text(message).font(.caption) }
+                            if !message.isEmpty { TQBanner(kind:.info,message:message) }
                         }
                         Section("资料库") {
                             if sync.configuration.enabled && sync.encryptedLibraryID == nil {
@@ -197,8 +208,15 @@ struct CloudSyncView:View {
                                 } label: {
                                     Label(revealRecovery ? "隐藏资料库恢复码" : "查看资料库恢复码",systemImage:revealRecovery ? "eye.slash" : "eye")
                                 }
-                                if revealRecovery { Text(recoveryPreview).font(.caption).textSelection(.enabled) }
+                                if revealRecovery {
+                                    HStack {
+                                        Text(recoveryPreview).font(.caption.monospaced()).textSelection(.enabled)
+                                        TQIconButton(systemImage:"doc.on.doc",label:"复制资料库恢复码") { UIPasteboard.general.string = recoveryPreview }
+                                    }
+                                }
                             }
+                        }
+                        Section("危险操作") {
                             Button("用本机资料库替换云端",role:.destructive) {
                                 showConnection = false
                                 confirmReset = true
@@ -213,7 +231,7 @@ struct CloudSyncView:View {
                                     Text("先同步最新云端资料，再对同时有本机和云端版本的冲突采用云端版本。其他本机修改会保留。")
                                 }
                         }
-                    }.navigationTitle("连接设置")
+                    }.accessibilityIdentifier("cloud.connection").navigationTitle("连接设置")
                         .onDisappear { showAccess = false; showSecret = false; revealRecovery = false; recoveryPreview = "" }
                         .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { showConnection = false } } }
                         .sheet(isPresented:$showImport) { importSheet }
@@ -232,7 +250,7 @@ struct CloudSyncView:View {
             .sheet(isPresented:$showRecovery) {
                 NavigationStack {
                     Form {
-                        TextField("粘贴同步加入码或资料库恢复码",text:$recoveryCode,axis:.vertical).plainTextInput()
+                        TextField("粘贴同步加入码或资料库恢复码",text:$recoveryCode,axis:.vertical).plainTextInput().font(.body.monospaced()).lineLimit(4...8)
                         PasteButton(payloadType:String.self) { if let value = $0.first { recoveryCode = value } }
                         if !recoveryError.isEmpty { Text(recoveryError).foregroundStyle(.red) }
                     }.navigationTitle("加入加密资料库")
@@ -247,7 +265,7 @@ struct CloudSyncView:View {
     private var importSheet: some View {
         NavigationStack {
             Form {
-                TextField("粘贴 Base64 设置",text:$importCode,axis:.vertical).plainTextInput()
+                TextField("粘贴 Base64 设置",text:$importCode,axis:.vertical).plainTextInput().font(.body.monospaced()).lineLimit(4...8)
                 PasteButton(payloadType:String.self) { values in
                     if let value = values.first { importCode = value }
                 }
@@ -269,7 +287,7 @@ struct CloudSyncView:View {
                 else { SecureField(name,text:text) }
             }.plainTextInput()
             Button { revealed.wrappedValue.toggle() } label: {
-                Image(systemName:revealed.wrappedValue ? "eye.slash" : "eye")
+                Image(systemName:revealed.wrappedValue ? "eye.slash" : "eye").frame(width:44,height:44)
             }.buttonStyle(.borderless)
                 .accessibilityLabel((revealed.wrappedValue ? "隐藏 " : "显示 ") + name)
         }

@@ -22,7 +22,10 @@ import CoreFoundation
         try await matchingTurn(prompt:task,payload:payload,images:images,maxTokens:maxTokens)
     }
 
-    func parsedResponse(_ root:[String:Any]) throws -> [String:Any] {
+    private struct ResponseObject: @unchecked Sendable {
+        let fields:[String:Any]
+    }
+    func parsedResponse(_ root:[String:Any]) async throws -> [String:Any] {
         guard let choice = (root["choices"] as? [[String:Any]])?.first else { throw MatchingFormatError.invalid }
         let finish = choice["finish_reason"] as? String ?? "unspecified"
         let usage = root["usage"] as? [String:Any] ?? [:]
@@ -30,9 +33,13 @@ import CoreFoundation
         api.diagnostics.record("info",component:"ai-response",message:"finish=\(finish); tokens=\(usage["total_tokens"] as? Int ?? 0); reasoning_tokens=\(reasoning)")
         if finish == "length" { throw MatchingFormatError.truncated }
         guard finish == "stop" || finish == "unspecified" else { throw MatchingFormatError.schema("finish_reason=" + finish) }
-        guard let message = choice["message"] as? [String:Any], let text = message["content"] as? String,
-              let object = Self.jsonObject(text) else { throw MatchingFormatError.invalid }
-        return object
+        guard let message = choice["message"] as? [String:Any], let text = message["content"] as? String else { throw MatchingFormatError.invalid }
+        let object = try await Task.detached(priority:.userInitiated) {
+            guard let fields = Self.jsonObject(text) else { throw MatchingFormatError.invalid }
+            return ResponseObject(fields:fields)
+        }.value
+        try Task.checkCancellation()
+        return object.fields
     }
     func typedTurn<T:Decodable>(_ type:T.Type, prompt:String, payload:String, maxTokens:Int = 600) async throws -> T {
         var feedback = ""
@@ -246,7 +253,7 @@ import CoreFoundation
         let fallback = "\(work.original.isEmpty ? work.title : work.original) \(work.year) \(work.kind.title) 中文名"
         return String((proposed.isEmpty ? fallback : proposed).unicodeScalars.prefix(128))
     }
-    static func jsonObject(_ raw:String) -> [String:Any]? {
+    nonisolated static func jsonObject(_ raw:String) -> [String:Any]? {
         var text = raw.trimmingCharacters(in:.whitespacesAndNewlines)
         if text.hasPrefix("```"), let newline = text.firstIndex(of:"\n"), text.hasSuffix("```") {
             text = String(text[text.index(after:newline)..<text.index(text.endIndex,offsetBy:-3)]).trimmingCharacters(in:.whitespacesAndNewlines)

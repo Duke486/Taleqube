@@ -873,7 +873,7 @@ extension Intelligence {
             "response_format":["type":"json_object"],"max_tokens":maxTokens,
             "thinking":["type":thinking ? "enabled" : "disabled"]]
         let root = try await matchingRequest("https://api.deepseek.com/chat/completions",body:body,key:key)
-        return try parsedResponse(root)
+        return try await parsedResponse(root)
     }
 
     func matchingRequest(_ url:String,body:[String:Any],key:String, timeout:Double? = nil, retry:Bool = true) async throws -> [String:Any] {

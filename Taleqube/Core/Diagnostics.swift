@@ -1,6 +1,6 @@
 import Foundation
 
-struct DiagnosticEvent: Codable, Equatable, Identifiable {
+struct DiagnosticEvent: Codable, Equatable, Identifiable, Sendable {
     var id: Int
     var date: Date
     var level: String
@@ -18,23 +18,24 @@ struct DiagnosticExport: Codable {
     var events: [DiagnosticEvent]
     func data() throws -> Data { let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted,.sortedKeys]; encoder.dateEncodingStrategy = .iso8601; return try encoder.encode(self) }
 }
-private struct DiagnosticState: Codable {
+private struct DiagnosticState: Codable, Sendable {
     var nextID = 1
     var exportedID = 0
     var lastExport: Date?
     var events: [DiagnosticEvent] = []
 }
 @MainActor final class DiagnosticLog {
-    static let shared = DiagnosticLog()
+    nonisolated static let shared = DiagnosticLog()
     private var state = DiagnosticState()
     private var database: LibraryDatabase?
     private var storageError: Error?
     private let writer = DispatchQueue(label:"Taleqube.Diagnostics",qos:.utility)
-    init(directory:URL = URL.applicationSupportDirectory.appending(path:"AniShelf")) {
+    nonisolated init(directory:URL = URL.applicationSupportDirectory.appending(path:"AniShelf")) {
         do {
             let db = try LibraryDatabase(directory:directory.appendingPathComponent("DiagnosticStore"))
-            state = try db.read(DiagnosticState.self,collection:"header") ?? DiagnosticState()
-            state.events = try db.keys("events").compactMap { try db.read(DiagnosticEvent.self,collection:"events",key:$0) }.sorted { $0.id < $1.id }
+            var loaded = try db.read(DiagnosticState.self,collection:"header") ?? DiagnosticState()
+            loaded.events = try db.keys("events").compactMap { try db.read(DiagnosticEvent.self,collection:"events",key:$0) }.sorted { $0.id < $1.id }
+            state = loaded
             database = db
         } catch { storageError = error }
     }

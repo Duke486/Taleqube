@@ -59,14 +59,10 @@ struct MediaHero: View {
     var compact = false
     var immersive = false
     var topBleed: CGFloat = 0
-    var matchingTMDB = false
-    var matchWithAI: (() -> Void)? = nil
-    var matchManually: (() -> Void)? = nil
     var theme: ArtworkTheme? = nil
     var editTitle: (() -> Void)? = nil
     var findTitle: (() -> Void)? = nil
     var titleBusy = false
-    var infuseAction: (() -> Void)? = nil
     @State private var heroWidth: CGFloat = 440
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -98,133 +94,55 @@ struct MediaHero: View {
         return VStack(alignment:.leading,spacing:16) {
         HStack(alignment:.top,spacing:16) {
             Poster(work:work).frame(width:coverWidth,height:coverHeight)
-                .shadow(color:.black.opacity(scheme == .dark ? 0.48 : 0.26),radius:14,x:0,y:12)
-                .shadow(color:.black.opacity(0.12),radius:3,x:0,y:3)
-            Group {
-                if UIDevice.current.userInterfaceIdiom == .phone {
-                    heroTitle
-                } else if heroWidth >= 580 {
-                    HStack(alignment:.center,spacing:16) {
-                        heroTitle.frame(maxWidth:.infinity,alignment:.leading)
-                        infuseControl
-                    }
-                } else {
-                    VStack(alignment:.leading,spacing:14) {
-                        heroTitle
-                        infuseControl.frame(maxWidth:.infinity,alignment:.trailing)
-                    }
-                }
-            }
+                .shadow(color:.black.opacity(scheme == .dark ? 0.4 : 0.18),radius:10,y:6)
+            heroTitle
                 // Keep wrapped titles below the artwork and its controls.
                 .padding(.top,coverOverlap + 8)
                 .frame(maxWidth:.infinity,alignment:.leading)
         }
-        if UIDevice.current.userInterfaceIdiom == .phone { infuseControl }
         }
         .padding(.horizontal,ShelfLayout.pageInset)
         .padding(.top,edge - coverOverlap)
         .frame(maxWidth:.infinity,alignment:.leading)
-        .overlay(alignment:.topTrailing) {
-            matchingControls
-                .padding(.trailing,ShelfLayout.pageInset)
-                .padding(.top,edge - 44 - 8)
-        }
         .background(alignment:.top) {
             GeometryReader { geometry in
                 CachedArtwork(address:colorSource,topBlurExtension:topBleed,
                               fullyBlurred:work.kind == .manga && banner.isEmpty,cacheOwner:work.id,retention:.preferred)
                     .frame(width:geometry.size.width,height:edge + topBleed)
-                    .background(alignment:.bottom) {
-                        Color.black.opacity(scheme == .dark ? 0.20 : 0.12)
-                            .frame(height:2).blur(radius:3).offset(y:3)
+                    .overlay(alignment:.bottom) {
+                        LinearGradient(colors:[.clear,theme?.canvas.color ?? Color(.systemBackground)],startPoint:.top,endPoint:.bottom)
+                            .frame(height:edge * 0.4)
                     }
                 .offset(y:-topBleed)
             }.allowsHitTesting(false).accessibilityHidden(true)
         }
         .onGeometryChange(for:CGFloat.self,of:{ $0.size.width },action:{ heroWidth = $0 })
     }
-    @ViewBuilder private var infuseControl: some View {
-        if let infuseAction {
-            Button(action:infuseAction) {
-                Label("Infuse观看",systemImage:"play.fill").font(.subheadline.weight(.semibold))
-                    .padding(.horizontal,16)
-                    .frame(maxWidth:UIDevice.current.userInterfaceIdiom == .phone ? .infinity : nil,minHeight:UIDevice.current.userInterfaceIdiom == .phone ? 52 : 44)
-            }.buttonStyle(.plain).foregroundStyle(theme?.accent.color ?? .primary)
-                .glassEffect(.regular.tint((theme?.accent.color ?? .clear).opacity(0.18)).interactive(),in:.capsule)
-        }
-    }
-    @ViewBuilder private var matchingControls: some View {
-        if matchWithAI != nil || matchManually != nil {
-            GlassEffectContainer(spacing:12) {
-                HStack(spacing:12) {
-                    if let matchWithAI {
-                        Button(action:matchWithAI) {
-                            Group {
-                                if matchingTMDB { ProgressView().controlSize(.small) }
-                                else { Text("AI").font(.system(size:15,weight:.semibold,design:.rounded)) }
-                            }.frame(width:44,height:44)
-                        }
-                        .modifier(HeroGlassControl(opaque:reduceTransparency))
-                        .disabled(matchingTMDB)
-                        .accessibilityLabel(matchingTMDB ? "正在匹配 TMDB" : "AI 匹配 TMDB")
-                        .help("AI 匹配 TMDB")
-                    }
-                    if let matchManually {
-                        Button(action:matchManually) {
-                            Image(systemName:"pencil").font(.system(size:17,weight:.medium))
-                                .frame(width:44,height:44)
-                        }
-                        .modifier(HeroGlassControl(opaque:reduceTransparency))
-                        .accessibilityLabel("手动匹配 TMDB")
-                        .help("手动匹配 TMDB")
-                    }
-                }
-            }
-        }
-    }
     private var compactHero: some View {
-        GeometryReader { proxy in
+        GeometryReader { geometry in
             let phone = UIDevice.current.userInterfaceIdiom == .phone
-            let colors = palette.theme(systemDark:scheme == .dark)
-            let coverWidth: CGFloat = phone ? 100 : 64
-            let informationWidth = min(360, max(180, proxy.size.width * 0.32))
-            ZStack(alignment:.topLeading) {
-                // Extend the same artwork under the information, then soften it into its sampled canvas.
-                colors.canvas.color
-                CachedArtwork(address:colorSource,fullyBlurred:true,cacheOwner:work.id,retention:.preferred)
-                    .overlay(colors.canvas.color.opacity(0.82))
-                if phone {
-                    CachedArtwork(address:colorSource,cacheOwner:work.id,retention:.preferred)
-                        .frame(height:proxy.size.height * 0.68)
-                        .mask {
-                            LinearGradient(stops:[.init(color:.white,location:0),.init(color:.white,location:0.65),.init(color:.clear,location:1)],startPoint:.top,endPoint:.bottom)
+            let coverWidth: CGFloat = phone ? 100 : 120
+            ZStack(alignment:.bottomLeading) {
+                CachedArtwork(address:colorSource,topBlurExtension:phone && !reduceTransparency ? 0 : nil,
+                              cacheOwner:work.id,retention:.preferred)
+                    .frame(width:geometry.size.width,height:geometry.size.height)
+                    .overlay(alignment:.top) {
+                        if phone {
+                            LinearGradient(colors:[Color(.systemBackground),.clear],startPoint:.top,endPoint:.bottom)
+                                .frame(height:24).allowsHitTesting(false).accessibilityHidden(true)
                         }
-                    HStack(alignment:.bottom,spacing:16) {
-                        Poster(work:work).frame(width:coverWidth,height:coverWidth * 1.5)
-                            .shadow(color:.black.opacity(0.20),radius:10,y:5)
-                        heroTitle
-                            .frame(maxWidth:.infinity,alignment:.leading)
                     }
-                    .padding(20)
-                    .frame(maxHeight:.infinity,alignment:.bottom)
-                } else {
-                    CachedArtwork(address:colorSource,cacheOwner:work.id,retention:.preferred)
-                        .frame(width:proxy.size.width - informationWidth * 0.65,height:proxy.size.height)
-                        .mask {
-                            LinearGradient(stops:[.init(color:.clear,location:0),.init(color:.white,location:0.28),.init(color:.white,location:1)],startPoint:.leading,endPoint:.trailing)
-                        }
-                        .frame(maxWidth:.infinity,alignment:.trailing)
-                    VStack(alignment:.leading,spacing:16) {
-                        Poster(work:work).frame(width:coverWidth,height:coverWidth * 1.5)
-                        heroTitle
-                    }
-                    .padding(24)
-                    .frame(width:informationWidth,height:proxy.size.height,alignment:.leading)
-                }
+                    .clipped()
+                LinearGradient(stops:[
+                    .init(color:.clear,location:0.36),
+                    .init(color:Color(.systemBackground).opacity(0.85),location:0.82),
+                    .init(color:Color(.systemBackground),location:1)
+                ],startPoint:.top,endPoint:.bottom)
+                HStack(alignment:.bottom,spacing:16) {
+                    Poster(work:work).frame(width:coverWidth,height:coverWidth * 1.5)
+                    heroTitle.frame(maxWidth:.infinity,alignment:.leading)
+                }.padding(.horizontal,24).padding(.bottom,72)
             }
-            .environment(\.colorScheme,palette.usesDarkAppearance(systemDark:scheme == .dark) ? .dark : .light)
-            .frame(width:proxy.size.width,height:proxy.size.height)
-            .clipped()
         }
     }
 
@@ -257,20 +175,23 @@ struct MediaHero: View {
     }
     private var heroTitle: some View {
         VStack(alignment:.leading,spacing:8) {
-            if UIDevice.current.userInterfaceIdiom == .phone {
-                Text(work.title).font(.title2.bold()).lineLimit(compact && UIDevice.current.userInterfaceIdiom == .phone ? 1 : (compact ? 3 : nil)).truncationMode(.tail).fixedSize(horizontal:false,vertical:true)
+            let phone = UIDevice.current.userInterfaceIdiom == .phone
+            let layout = phone ? AnyLayout(VStackLayout(alignment:.leading,spacing:4)) : AnyLayout(HStackLayout(alignment:.firstTextBaseline,spacing:8))
+            layout {
+                Text(work.title).font(compact ? (phone ? Font.title.bold() : Font.largeTitle.bold()) : (phone ? Font.title2.bold() : Font.title.bold()))
+                    .lineLimit(compact ? 2 : nil).fixedSize(horizontal:false,vertical:true)
                 if editTitle != nil || findTitle != nil {
-                    HStack(spacing:8) {
-                        if let editTitle { Button(action:editTitle) { Image(systemName:"pencil").frame(width:44,height:44) }.accessibilityLabel("编辑中文名") }
-                        if let findTitle { Button(action:findTitle) { Image(systemName:"sparkles").frame(width:44,height:44) }.disabled(titleBusy).accessibilityLabel("AI 查找中文名") }
-                    }.buttonStyle(.plain)
+                    GlassEffectContainer(spacing:8) {
+                        HStack(spacing:0) {
+                            if let editTitle { Button(action:editTitle) { Image(systemName:"pencil").frame(width:44,height:44) }.accessibilityLabel("编辑中文名") }
+                            if let findTitle {
+                                Button(action:findTitle) {
+                                    Group { if titleBusy { ProgressView() } else { Image(systemName:"sparkles") } }.frame(width:44,height:44)
+                                }.disabled(titleBusy).accessibilityLabel("AI 查找中文名")
+                            }
+                        }.buttonStyle(.plain).tqGlass()
+                    }
                 }
-            } else {
-            HStack(alignment:.firstTextBaseline,spacing:4) {
-                Text(work.title).font(.title2.bold()).lineLimit(compact && UIDevice.current.userInterfaceIdiom == .phone ? 1 : (compact ? 3 : nil)).truncationMode(.tail).fixedSize(horizontal:false,vertical:true)
-                if let editTitle { Button(action:editTitle) { Image(systemName:"pencil").font(.system(size:15)).frame(width:32,height:44) }.buttonStyle(.plain).accessibilityLabel("编辑中文名") }
-                if let findTitle { Button(action:findTitle) { Image(systemName:"sparkles").font(.system(size:15)).frame(width:32,height:44) }.buttonStyle(.plain).disabled(titleBusy).accessibilityLabel("AI 查找中文名") }
-            }
             }
             if !work.original.isEmpty && work.original != work.title { Text(work.original).font(.caption).foregroundStyle(theme?.secondary.color ?? Color.secondary).lineLimit(compact ? 1 : 2) }
             Text([work.kind.title,work.year].filter { !$0.isEmpty }.joined(separator:" · ")).font(.subheadline).foregroundStyle(theme?.secondary.color ?? Color.secondary)
@@ -280,21 +201,6 @@ struct MediaHero: View {
 
 }
 
-private struct HeroGlassControl: ViewModifier {
-    let opaque: Bool
-    func body(content: Content) -> some View {
-        if opaque {
-            content.buttonStyle(.plain).foregroundStyle(.primary)
-                .background(Color(.secondarySystemBackground),in:Circle())
-                .contentShape(Circle())
-        } else {
-            content.buttonStyle(.plain).foregroundStyle(.primary)
-                .glassEffect(.regular.interactive(),in:Circle())
-                .contentShape(Circle())
-        }
-    }
-}
-// Native sheets own their material, shadow, safe areas and presentation transition.
 private struct BrowserThemeKey: EnvironmentKey {
     static let defaultValue: ArtworkTheme? = nil
 }
@@ -310,8 +216,6 @@ struct MediaBrowserTheme: ViewModifier {
         content
             .environment(\.browserTheme,theme)
             .environment(\.colorScheme,theme.dark ? .dark : .light)
-            .preferredColorScheme(theme.dark ? .dark : .light)
-            .foregroundStyle(theme.primary.color,theme.secondary.color)
             .tint(theme.accent.color)
             .accentColor(theme.accent.color)
             .presentationBackground {
@@ -325,7 +229,7 @@ struct MediaBrowserTheme: ViewModifier {
 private enum MediaBrowserLayout {
     static let inset: CGFloat = 20
     static let contentWidth: CGFloat = 800
-    static let imageRadius: CGFloat = 10
+    static let imageRadius: CGFloat = 16
 }
 
 private struct MediaBrowserPanel<Item: Identifiable, Page: View>: View where Item.ID == String {
@@ -377,7 +281,7 @@ private struct MediaBrowserPanel<Item: Identifiable, Page: View>: View where Ite
             HStack(spacing:16) {
                 Text(title).font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer(minLength:12)
-                Button("完成") { dismiss() }
+                Button { dismiss() } label: { Image(systemName:"xmark").frame(width:44,height:44) }.buttonStyle(.glass).buttonBorderShape(.circle).accessibilityLabel("完成")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(Color.accentColor)
                     .frame(minWidth:44,minHeight:44)
@@ -387,7 +291,7 @@ private struct MediaBrowserPanel<Item: Identifiable, Page: View>: View where Ite
             .padding(.top,12)
             .padding(.bottom,4)
 
-            Divider().padding(.horizontal,MediaBrowserLayout.inset)
+
 
             if items.isEmpty {
                 ContentUnavailableView("暂无内容",systemImage:"photo.on.rectangle")
@@ -423,7 +327,7 @@ private struct MediaBrowserPanel<Item: Identifiable, Page: View>: View where Ite
                 }
             }
 
-            Divider().padding(.horizontal,MediaBrowserLayout.inset)
+
 
             HStack(spacing:24) {
                 Button { move(-1) } label: {
@@ -443,7 +347,7 @@ private struct MediaBrowserPanel<Item: Identifiable, Page: View>: View where Ite
                 .accessibilityLabel(nextLabel)
                 .keyboardShortcut(.rightArrow,modifiers:[])
             }
-            .font(.body.weight(.medium))
+            .font(.body.weight(.medium)).padding(.horizontal,8).tqGlass()
             .frame(maxWidth:.infinity)
             .padding(.vertical,8)
         }
@@ -517,7 +421,7 @@ private struct FullScreenArtwork: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            ZoomableArtwork(address:address,cacheOwner:cacheOwner)
+            ZoomableArtwork(address:address,caption:caption,cacheOwner:cacheOwner)
                 .accessibilityLabel(caption)
                 .accessibilityHint("双指缩放，双击放大或还原")
         }
@@ -538,6 +442,7 @@ private struct FullScreenArtwork: View {
 
 private struct ZoomableArtwork: View {
     let address: String
+    let caption: String
     var cacheOwner:String?
     @State private var scale: CGFloat = 1
     @GestureState private var magnification: CGFloat = 1
@@ -565,17 +470,19 @@ private struct ZoomableArtwork: View {
                 .onTapGesture(count:2) { withAnimation { scale = scale > 1 ? 1 : 2; offset = .zero } }
                 .clipped()
         }
-        #if targetEnvironment(macCatalyst)
         .overlay(alignment:.bottom) {
-            HStack {
+            VStack(spacing:8) {
+                Text(caption).font(.footnote).foregroundStyle(.white.opacity(0.8))
+                HStack {
                 Button { scale = max(1,scale - 0.5); if scale == 1 { offset = .zero } } label: { Image(systemName:"minus.magnifyingglass") }
                     .accessibilityLabel("缩小图片").disabled(scale <= 1)
                 Button("还原") { scale = 1; offset = .zero }
                 Button { scale = min(4,scale + 0.5) } label: { Image(systemName:"plus.magnifyingglass") }
                     .accessibilityLabel("放大图片").disabled(scale >= 4)
-            }.buttonStyle(.glass).padding(20)
+            }.buttonStyle(.borderless).padding(8).tqGlass(.media)
+            }.padding(20)
         }
-        #endif
+
     }
     private func clamp(_ value:CGFloat,limit:CGFloat) -> CGFloat { min(limit,max(-limit,value)) }
 }
@@ -606,24 +513,24 @@ struct EpisodeStrip: View {
                     Button { select(episode) } label: {
                         VStack(alignment:.leading,spacing:6) {
                             if window.contains(index) {
-                                CachedArtwork(address:episode.image,cacheOwner:cacheOwner).frame(width:cardWidth,height:cardWidth * 9 / 16).clipShape(.rect(cornerRadius:12))
+                                CachedArtwork(address:episode.image,cacheOwner:cacheOwner).frame(width:cardWidth,height:cardWidth * 9 / 16).clipShape(.rect(cornerRadius:14))
                                 Text("第 \(episode.number) 集").font(.caption).foregroundStyle(.secondary)
                                 Text(episode.title).font(.subheadline.weight(.semibold)).lineLimit(2).foregroundStyle(.primary)
-                                Text(MediaLanguage.plainText(episode.overview)).font(.subheadline).lineLimit(3).foregroundStyle(.secondary)
+                                Text(MediaLanguage.plainText(episode.overview)).font(.footnote).lineLimit(3).foregroundStyle(.secondary)
                             } else {
                                 RoundedRectangle(cornerRadius:12).fill(.quaternary).frame(width:cardWidth,height:cardWidth * 9 / 16)
                                 Color.clear.frame(height:110)
                             }
                         }.frame(width:cardWidth,alignment:.topLeading).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.plain).hoverEffect(.highlight)
                         .overlay(alignment:.topTrailing) {
                             if let play, window.contains(index) {
                                 Button { play(episode) } label: {
                                     Image(systemName:"play.fill").font(.system(size:14,weight:.semibold)).frame(width:36,height:36)
-                                        .glassEffect(.regular.interactive(),in:.circle)
-                                        .frame(width:44,height:44)
-                                }.buttonStyle(.plain).foregroundStyle(.primary)
-                                    .offset(x:-2,y:cardWidth * 9 / 16 - 46)
+                                        .tqGlass(.media,in:Circle(),tint:.black.opacity(0.35))
+                                        .frame(width:44,height:44).contentShape(.rect)
+                                }.buttonStyle(.plain).foregroundStyle(.white)
+                                    .offset(x:-4,y:cardWidth * 9 / 16 - 48)
                                     .accessibilityLabel("在 Infuse 中打开第 \(episode.number) 集")
                             }
                         }
@@ -636,17 +543,17 @@ struct EpisodeStrip: View {
         .simultaneousGesture(MagnifyGesture().updating($pinch) { value,state,_ in state = value.magnification }
             .onEnded { preferredWidth = min(440,max(120,preferredWidth * $0.magnification)) })
         #if targetEnvironment(macCatalyst)
-        .safeAreaInset(edge:.bottom,alignment:.trailing,spacing:0) {
-            HStack {
+        .safeAreaBar(edge:.top,alignment:.trailing,spacing:0) {
+            ControlGroup {
                 Button { preferredWidth = max(120,preferredWidth - 24) } label: { Image(systemName:"minus.magnifyingglass") }
                     .accessibilityLabel("缩小剧集封面").disabled(preferredWidth <= 120)
                 Button { preferredWidth = min(440,preferredWidth + 24) } label: { Image(systemName:"plus.magnifyingglass") }
                     .accessibilityLabel("放大剧集封面").disabled(preferredWidth >= 440)
-            }.buttonStyle(.bordered)
+            }.buttonStyle(.glass)
         }
         #endif
         .onChange(of:cardWidth) { _,_ in updateWindow() }
-        .scrollIndicators(.visible)
+        .horizontalShelfScrolling().scrollIndicators(.visible,axes:.horizontal)
         .onGeometryChange(for:CGFloat.self,of:{ $0.size.width }) { value in
             width = value; updateWindow()
         }
@@ -691,8 +598,8 @@ struct EpisodeGallery: View {
                 if UIDevice.current.userInterfaceIdiom != .phone { Spacer(minLength:0) }
                 if let play {
                     Button { play(episode) } label: {
-                        Label("在 Infuse 中打开",systemImage:"play.fill").font(.headline).padding(.horizontal,20).frame(maxWidth:UIDevice.current.userInterfaceIdiom == .phone ? .infinity : nil,minHeight:52)
-                    }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:.rect(cornerRadius:18)).fixedSize(horizontal:UIDevice.current.userInterfaceIdiom != .phone,vertical:true)
+                        Label("在 Infuse 中打开",systemImage:"play.fill").foregroundStyle((theme?.accent.luminance ?? 0) > 0.179 ? Color.black : Color.white).font(.headline).padding(.horizontal,20).frame(maxWidth:UIDevice.current.userInterfaceIdiom == .phone ? .infinity : nil,minHeight:52)
+                    }.buttonStyle(.glassProminent).fixedSize(horizontal:UIDevice.current.userInterfaceIdiom != .phone,vertical:true)
                 }
                 }
                 Text(episode.overview.isEmpty ? "暂无简介" : MediaLanguage.plainText(episode.overview))

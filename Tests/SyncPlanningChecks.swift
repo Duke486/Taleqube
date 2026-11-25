@@ -46,7 +46,7 @@ final class SyncProbeProtocol: URLProtocol, @unchecked Sendable {
         await store.synchronizeSaved(primary); try await settle()
         precondition(SyncProbeProtocol.writes == 6,"Unchanged submission is silent")
         var linked = store.libraryRecord(for:primary)!; linked.platformLinks?.append(association("4",2))
-        let linkedOK = await store.saveAssociationsAsync(linked); precondition(linkedOK)
+        let linkedOK = await store.saveAssociations(linked); precondition(linkedOK)
         try await settle()
         precondition(SyncProbeProtocol.writes == 8,"New association automatically receives committed progress")
         await store.synchronizeSaved(primary,force:true); try await settle()

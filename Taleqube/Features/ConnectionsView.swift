@@ -22,7 +22,7 @@ struct ConnectionsView: View {
     @State private var diagnosticExport: DiagnosticExport?
     @State private var exportName = "Taleqube-library"
     @State private var bangumiAccount = ""
-    @State private var category = "账号"
+    @State private var path: [String] = []
     @State private var cacheUsage = 0
     @State private var managingCache = false
     @State private var pendingArchive:Data?
@@ -35,8 +35,34 @@ struct ConnectionsView: View {
     @State private var traktLogin = false
     @Environment(TrackingStore.self) private var tracker
     var body: some View {
-        NavigationStack { Form {
-            if category == "账号" {
+        NavigationStack(path: $path) {
+            List {
+                HStack(spacing:12) {
+                    Image("BrandMark").resizable().scaledToFit().frame(width:56,height:56)
+                    VStack(alignment:.leading) {
+                        Text("Taleqube").font(.system(.title2,design:.rounded).bold())
+                        Text("把热爱，收藏成宇宙。").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                if authenticating { TQBanner(kind:.info,message:"正在连接",isWorking:true) }
+                Section("账号") {
+                    ForEach([Catalog.anilist, .trakt, .tmdb, .mal, .bangumi]) { service in
+                        NavigationLink(value: service.rawValue) {
+                            HStack {
+                                TQPlatformMark(platform:service,size:28)
+                                Text(service.title)
+                                Spacer()
+                                let state = AccountHealth.shared.states[service]
+                                if state == .expired { Circle().fill(.red).frame(width:8,height:8) }
+                                Text(state?.title ?? (values[service.rawValue + ".token"]?.isEmpty == false ? "等待验证" : "未登录"))
+                                    .font(.footnote).foregroundStyle(state == .expired ? Color.red : state == .unavailable ? .orange : .secondary)
+                                if CloudSync.shared.conflictRows.contains(where:{ $0.id == "settings/credential/" + service.rawValue }) {
+                                    Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityLabel("凭据冲突")
+                                }
+                            }
+                        }
+                    }
+                }
                 Section {
                     Button("检查所有账号") { Task { await PlatformLogin.shared.checkAccounts(force:true) } }
                     NavigationLink { CloudSyncView() } label: {
@@ -47,205 +73,22 @@ struct ConnectionsView: View {
                         }
                     }
                 } footer: { Text("启用云同步后，登录、刷新和断开连接会自动同步；连续修改合并上传，网络恢复后重试。加入加密资料库后，凭据随资料库加密传输。") }
-                ForEach([Catalog.anilist,.trakt,.tmdb,.mal,.bangumi]) { service in
-                    Section {
-                        HStack {
-                            Label(service.title,systemImage:service == .anilist ? "book.closed" : service == .tmdb ? "photo.on.rectangle" : "person.crop.circle")
-                                .font(.headline)
-                            Spacer()
-                            let state = AccountHealth.shared.states[service]
-                            Text(state?.title ?? (values["\(service.rawValue).token"]?.isEmpty == false ? "等待验证" : "未登录"))
-                                .font(.caption).foregroundStyle(state == .expired ? Color.red : state == .unavailable ? .orange : .secondary)
-                        }
-                        if CloudSync.shared.conflictRows.contains(where:{ $0.id == "settings/credential/" + service.rawValue }) {
-                            NavigationLink("此账号有同步冲突，选择凭据版本") { CloudSyncView() }.foregroundStyle(.orange)
-                        }
-                        if AccountHealth.shared.states[service] == .expired {
-                            Label("请使用下方登录入口重新授权",systemImage:"exclamationmark.triangle.fill")
-                                .font(.caption).foregroundStyle(.red)
-                        }
-                        Button("检查 \(service.title) 连接") { Task { await AccountHealth.shared.check(service,force:true,recover:{ try await PlatformLogin.shared.refresh($0) }) } }
-                            .disabled(authenticating || (savedValues["\(service.rawValue).token"] ?? "").isEmpty || AccountHealth.shared.states[service] == .checking)
-                        if service == .anilist {
-                            TextField("Client ID",text:$anilistClientID).plainTextInput()
-                            Button("登录 AniList") { Task {
-                                authenticating = true
-                                appStore.error = nil
-                                await appStore.login(clientID:anilistClientID)
-                                if let token = TokenVault.read(), appStore.error == nil {
-                                    values["anilist.token"] = token
-                                    savedValues["anilist.token"] = token
-                                    do { try Credentials.write("anilist.token",token) } catch { self.error = error.localizedDescription }
-                                } else { error = appStore.error ?? "登录未完成" }
-                                authenticating = false
-                            } }.disabled(anilistClientID.isEmpty || authenticating)
-                            Link("创建 AniList 应用",destination:URL(string:"https://anilist.co/settings/developer")!)
-                            Text("回调地址：anishelf://oauth").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                        } else if service == .trakt || service == .mal {
-                            TextField("Client ID",text:value("\(service.rawValue).clientID")).plainTextInput()
-                            Button("登录 \(service.title)") { connect(service) }.disabled(authenticating || (values["\(service.rawValue).clientID"] ?? "").isEmpty)
-                            Button("刷新登录") { Task {
-                                authenticating = true; defer { authenticating = false }
-                                do { try await PlatformLogin.shared.refresh(service); reload(service) } catch { self.error = error.localizedDescription }
-                            } }.disabled(authenticating || (values["\(service.rawValue).refresh"] ?? "").isEmpty)
-                            if service == .trakt {
-                                Link("创建 Trakt 应用",destination:URL(string:"https://trakt.tv/oauth/applications")!)
-                                Text("Redirect URI 填 http://localhost；登录时使用网页设备授权码。")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            } else {
-                                Link("创建 MyAnimeList 应用",destination:URL(string:"https://myanimelist.net/apiconfig")!)
-                                Text("回调地址：anishelf://oauth/mal").font(.caption).foregroundStyle(.secondary)
-                            }
-                        } else {
-                            SecureField(service == .tmdb ? "API Read Access Token" : "Access Token",text:value("\(service.rawValue).token")).plainTextInput()
-                            if service == .tmdb {
-                                Label((values["tmdb.session"] ?? "").isEmpty ? "评分账号未登录" : "已保存评分会话 · 有效性见连接状态",systemImage:(values["tmdb.session"] ?? "").isEmpty ? "person.crop.circle" : "person.crop.circle.badge.checkmark")
-                                    .font(.subheadline).foregroundStyle(.secondary)
-                                Button("登录 TMDB 账号") { Task {
-                                    authenticating = true; defer { authenticating = false }
-                                    do {
-                                        let token = values["tmdb.token"] ?? ""
-                                        try Credentials.write("tmdb.token",token); savedValues["tmdb.token"] = token
-                                        try await PlatformLogin.shared.loginTMDB()
-                                        values["tmdb.session"] = Credentials.read("tmdb.session"); savedValues["tmdb.session"] = values["tmdb.session"]
-                                        error = ""
-                                    } catch { self.error = error.localizedDescription }
-                                } }.disabled(authenticating || (values["tmdb.token"] ?? "").isEmpty)
-                                if !Credentials.read("tmdb.session").isEmpty {
-                                    Button("退出 TMDB 评分账号",role:.destructive) { Task {
-                                        authenticating = true; defer { authenticating = false }
-                                        do { try await PlatformLogin.shared.logoutTMDB(); values["tmdb.session"] = ""; savedValues["tmdb.session"] = "" }
-                                        catch { self.error = error.localizedDescription }
-                                    } }.disabled(authenticating)
-                                }
-                            }
-                            if service == .bangumi {
-                                Button("验证并登录 Bangumi") { Task {
-                                    authenticating = true; defer { authenticating = false }
-                                    do { let token = (values["bangumi.token"] ?? "").trimmingCharacters(in:.whitespacesAndNewlines); bangumiAccount = try await CatalogAPI.shared.bangumiViewer(token:token); try Credentials.write("bangumi.token",token); savedValues["bangumi.token"] = token; error = "" }
-                                    catch { self.error = error.localizedDescription }
-                                } }.disabled(authenticating)
-                                if !bangumiAccount.isEmpty { Label("已登录：" + bangumiAccount,systemImage:"checkmark.circle").foregroundStyle(.green) }
-                            }
-                            Link("获取 \(service.title) 令牌",destination:URL(string:service == .tmdb ? "https://www.themoviedb.org/settings/api" : "https://next.bgm.tv/demo/access-token")!)
-                        }
-                        if values["\(service.rawValue).token"]?.isEmpty == false {
-                            Button("断开 \(service.title)",role:.destructive) {
-                                do {
-                                    try Credentials.writeValues(["\(service.rawValue).token":"","\(service.rawValue).refresh":""])
-                                    if service == .anilist { appStore.logout() }
-                                    if service == .tmdb { try Credentials.write("tmdb.session",""); values["tmdb.session"] = ""; savedValues["tmdb.session"] = "" }
-                                    reload(service)
-                                    Task { await tracker.refreshLibrary(); await tracker.refreshHistory() }
-                                } catch { self.error = error.localizedDescription }
-                            }
-                        }
-                        if [.anilist,.trakt,.mal].contains(service) {
-                            DisclosureGroup("手动填写令牌") {
-                                SecureField("Access Token",text:value("\(service.rawValue).token")).plainTextInput()
-                                if service != .anilist { SecureField("Refresh Token",text:value("\(service.rawValue).refresh")).plainTextInput() }
-                            }
-                        }
+                Section("翻译与匹配") {
+                    NavigationLink(value:"AI 服务") {
+                        LabeledContent("AI 服务",value:aiServices)
                     }
                 }
-            }
-            if category == "翻译与匹配" {
-                Section { Text("用于查找中文名、翻译简介和匹配平台条目。") }
-                ForEach(["openai","deepseek"],id:\.self) { service in
-                    Section(service == "openai" ? "OpenAI" : "DeepSeek") {
-                        SecureField("API Key",text:value("\(service).key")).plainTextInput()
-                    }
-                }
-            }
-            if category == "数据" {
-                Section {
+                Section("数据") {
                     NavigationLink("云同步") { CloudSyncView() }
                     NavigationLink { DeliveryView() } label: {
-                        HStack { Label("同步记录",systemImage:"clock.arrow.circlepath"); Spacer(); if tracker.deliveryErrorCount > 0 { Text("\(tracker.deliveryErrorCount)").foregroundStyle(.red) } }
+                        LabeledContent("同步记录") { if tracker.deliveryErrorCount > 0 { Text("\(tracker.deliveryErrorCount)").foregroundStyle(.red) } }
                     }
-                }
-            Section("全部应用数据") {
-                SecureField("备份密码（可选）",text:$archivePassword).textContentType(.newPassword)
-                Button(exportingArchive ? "正在生成备份…" : "导出全部应用数据") {
-                    exportingArchive = true
-                    Task {
-                        defer { exportingArchive = false }
-                        do {
-                            diagnosticExport = nil; exportName = "Taleqube-complete-backup"
-                            var credentials = try Credentials.readValuesChecked(Credentials.names + LibraryImportRecovery.cloudCredentialNames)
-                            if let token = try TokenVault.readChecked() { credentials["anilist.token"] = token }
-                            exportDocument = LibraryDocument(data:try await tracker.exportApplicationDataAsync(credentials:credentials,password:archivePassword)); exportFile = true
-                        } catch { self.error = error.localizedDescription }
+                    NavigationLink("备份与恢复", value:"备份与恢复")
+                    NavigationLink(value:"图片缓存") {
+                        LabeledContent("图片缓存",value:ByteCountFormatter.string(fromByteCount:Int64(cacheUsage),countStyle:.file) + " / \(cacheLimit) MiB")
                     }
-                }.disabled(exportingArchive || importingArchive)
-                Button(readingArchive ? "正在读取备份…" : importingArchive ? "正在导入…" : "导入应用数据") { importFile = true }.disabled(importingArchive || readingArchive)
-                Text("包含资料库、评分进度、关联、同步队列、译文、观看记录、平台片单、偏好设置、诊断与账号密钥。设置备份密码后加密整个文件；不设密码时包含明文密钥。图片按需重新缓存。").font(.caption).foregroundStyle(.secondary)
-                if readingArchive { ProgressView("正在读取并检查备份…") }
-                if pendingArchive != nil {
-                    Text("确认导入应用数据").font(.headline)
-                    Text(importSummary).font(.callout)
-                    if pendingArchive.map(LibraryArchive.isEncrypted) == true { SecureField("备份密码",text:$importPassword) }
-                    Button("取消",role:.cancel) { pendingArchive = nil; importPassword = "" }
-                    Button("导入",role:.destructive) {
-                        guard let data = pendingArchive else { return }
-                        guard !CloudSync.shared.running else { error = "请等待云同步完成后再导入"; return }
-                        pendingArchive = nil
-                        importingArchive = true
-                        CloudSync.shared.importingBackup = true
-                        Task {
-                            defer { importingArchive = false; CloudSync.shared.importingBackup = false; importPassword = "" }
-                        do {
-                            let previousToken = try TokenVault.readChecked()
-                            do {
-                                try await tracker.importApplicationDataAsync(data,password:importPassword,writeCredential:{ values in
-                                    try Credentials.writeValues(values)
-                                    if let value = values["anilist.token"] {
-                                        if value.isEmpty { try TokenVault.delete() } else { try TokenVault.write(value) }
-                                    }
-                                })
-                            } catch {
-                                do { if let previousToken { try TokenVault.write(previousToken) } else { try TokenVault.delete() } }
-                                catch { throw APIError.message("导入失败，AniList 登录信息恢复失败：" + error.localizedDescription) }
-                                throw error
-                            }
-                            CloudSync.shared.reloadAfterImport(tracker)
-                            values = Dictionary(uniqueKeysWithValues:Credentials.names.map { ($0,Credentials.read($0)) }); savedValues = values
-                            Task { await appStore.restore(); try? await PosterCache.shared.setLimit(megabytes:cacheLimit); cacheUsage = await PosterCache.shared.usage() }
-                            dataNotice = "应用数据已导入"
-                        } catch { self.error = error.localizedDescription }
-                        }
-                    }
+                    NavigationLink("诊断",value:"诊断")
                 }
-                if !archiveReadError.isEmpty { Text(archiveReadError).foregroundStyle(.red).textSelection(.enabled) }
-                if !dataNotice.isEmpty { Text(dataNotice).font(.caption).foregroundStyle(.green) }
-            }
-            Section("图片缓存") {
-                LabeledContent("已使用",value:ByteCountFormatter.string(fromByteCount:Int64(cacheUsage),countStyle:.file))
-                Picker("缓存上限",selection:$cacheLimit) {
-                    Text("不缓存").tag(0)
-                    ForEach(Array(Set([128,256,512,1024,2048,4096,cacheLimit])).filter { $0 > 0 }.sorted(),id:\.self) { value in
-                        Text("\(value) MiB").tag(value)
-                    }
-                }
-                .onChange(of:cacheLimit) { _,value in Task {
-                    managingCache = true; defer { managingCache = false }
-                    do { try await PosterCache.shared.setLimit(megabytes:value); cacheUsage = await PosterCache.shared.usage() }
-                    catch { self.error = error.localizedDescription }
-                } }
-                Button("清理全部图片缓存",role:.destructive) { Task {
-                    managingCache = true; defer { managingCache = false }
-                    do { try await PosterCache.shared.clear(); cacheUsage = await PosterCache.shared.usage() }
-                    catch { self.error = error.localizedDescription }
-                } }.disabled(managingCache)
-                Text("封面、背景、剧照和剧集图片共用此上限，空间不足时优先清理最久未使用的图片。").font(.caption).foregroundStyle(.secondary)
-            }
-            Section("诊断") {
-                Button("导出最近错误与警告") {
-                    do { let snapshot = DiagnosticLog.shared.prepareExport(); exportDocument = LibraryDocument(data:try snapshot.data()); diagnosticExport = snapshot; exportName = "Taleqube-diagnostics"; exportFile = true }
-                    catch { self.error = error.localizedDescription }
-                }
-                Text("仅导出上次成功导出之后、且最近 24 小时内的错误与警告。取消导出不会清除记录。").font(.caption).foregroundStyle(.secondary)
-            }
             Section {
                 Button("彻底重置本机",role:.destructive) {
                     resetSeconds = 5
@@ -253,23 +96,38 @@ struct ConnectionsView: View {
                 }.disabled(CloudSync.shared.running || authenticating || exportingArchive)
             }
             }
-            if authenticating { ProgressView("正在连接") }
-            if category != "数据" {
-                Section {
-                    Button("保存账号配置") {
-                        do { try saveConfiguration(); dataNotice = "账号配置已保存" }
-                        catch { self.error = error.localizedDescription }
+            .accessibilityIdentifier("settings.root")
+            .navigationDestination(for: String.self) { route in
+                Form {
+                    if let service = Catalog(rawValue: route) { platformSettings(service) }
+                    else {
+                        switch route {
+                        case "AI 服务": aiSettings
+                        case "备份与恢复": backupSettings
+                        case "图片缓存": cacheSettings
+                        case "诊断": diagnosticsSettings
+                        default: EmptyView()
+                        }
                     }
-                    if dataNotice == "账号配置已保存" { Text(dataNotice).foregroundStyle(.secondary) }
-                } footer: { Text("手动输入的令牌与 API Key 在保存后生效。登录、断开连接和数据操作立即生效。") }
+                    if authenticating { TQBanner(kind:.info,message:"正在连接",isWorking:true) }
+                    if dataNotice == "账号配置已保存" { TQBanner(kind:.success,message:dataNotice) }
+                }
+                .navigationTitle(Catalog(rawValue: route)?.title ?? route).inlineNavigationTitle()
+                .toolbar {
+                    if hasChanges(for:route) {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("保存") {
+                                do { try saveConfiguration(); dataNotice = "账号配置已保存" }
+                                catch { self.error = error.localizedDescription }
+                            }
+                        }
+                    }
+                }
             }
-        }
-        .safeAreaInset(edge:.top) {
-            ShelfTabs(values:["账号","翻译与匹配","数据"],selection:$category,title:{ $0 }).padding(.horizontal,20).padding(.vertical,12).background(.bar)
-        }
         .disabled(importingArchive || readingArchive)
         .scrollContentBackground(.hidden).background(Color(.systemGroupedBackground)).navigationTitle("设置").inlineNavigationTitle()
         .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { if values != savedValues { leaving = true } else { dismiss() } }.disabled(importingArchive || readingArchive) } }
+        }
         .interactiveDismissDisabled(values != savedValues || importingArchive || readingArchive)
         .confirmationDialog("账号配置尚未保存",isPresented:$leaving,titleVisibility:.visible) {
             Button("保存并关闭") { do { try saveConfiguration(); dismiss() } catch { self.error = error.localizedDescription } }
@@ -280,7 +138,8 @@ struct ConnectionsView: View {
         .sheet(isPresented:$traktLogin,onDismiss:{ for key in Credentials.names.filter({ $0.hasPrefix("trakt.") }) { values[key] = Credentials.read(key); savedValues[key] = values[key] } }) { TraktDeviceLoginView() }
         .sheet(isPresented:$showLocalReset) {
             VStack(alignment:.leading,spacing:16) {
-                Text("彻底重置本机？").font(.headline)
+                Image(systemName:"exclamationmark.triangle.fill").font(.largeTitle).foregroundStyle(.red).frame(maxWidth:.infinity)
+                Text("彻底重置本机？").font(.title3.bold())
                 Text("退出并重新打开后，将清空本机资料库、设置和登录凭据，并退出同步。云端资料会保留。")
                 HStack {
                     Button("取消") { showLocalReset = false }
@@ -292,7 +151,7 @@ struct ConnectionsView: View {
                     }.disabled(resetSeconds > 0 || CloudSync.shared.running)
                 }
             }.padding()
-                .presentationDetents([.height(230)])
+                .presentationDetents([.medium])
                 .task {
                     do {
                         while resetSeconds > 0 {
@@ -326,7 +185,7 @@ struct ConnectionsView: View {
         }
         .task(id:tracker.pendingArchiveURL) {
             guard let url = tracker.pendingArchiveURL else { return }
-            tracker.pendingArchiveURL = nil; category = "数据"
+            tracker.pendingArchiveURL = nil
             beginReadingArchive(url)
         }
         .task { cacheUsage = await PosterCache.shared.usage() }
@@ -338,10 +197,250 @@ struct ConnectionsView: View {
         .onAppear { values = Dictionary(uniqueKeysWithValues:Credentials.names.map { ($0,Credentials.read($0)) }); if values["anilist.token"]?.isEmpty != false { values["anilist.token"] = TokenVault.read() ?? "" }; savedValues = values }
 
     }
+    private func hasChanges(for route:String) -> Bool {
+        let keys = Set(values.keys).union(savedValues.keys)
+        return keys.contains { key in
+            let applies = route == "AI 服务" ? ["openai.key","deepseek.key"].contains(key) :
+                Catalog(rawValue:route) != nil && key.hasPrefix(route + ".")
+            return applies && values[key] != savedValues[key]
+        }
+    }
+    private var aiServices: String {
+        let configured = ["OpenAI","DeepSeek"].filter { !(values[$0.lowercased() + ".key"] ?? "").isEmpty }
+        return configured.isEmpty ? "未设置" : configured.joined(separator:"、")
+    }
+    @ViewBuilder private func platformSettings(_ service: Catalog) -> some View {
+                    Section {
+                        HStack {
+                            TQPlatformMark(platform:service,size:44)
+                            Text(service.title).font(.title3.bold())
+                            Spacer()
+                            let state = AccountHealth.shared.states[service]
+                            Text(state?.title ?? (values["\(service.rawValue).token"]?.isEmpty == false ? "等待验证" : "未登录"))
+                                .font(.caption).foregroundStyle(state == .expired ? Color.red : state == .unavailable ? .orange : .secondary)
+                        }
+                        if CloudSync.shared.conflictRows.contains(where:{ $0.id == "settings/credential/" + service.rawValue }) {
+                            NavigationLink("此账号有同步冲突，选择凭据版本") { CloudSyncView() }.foregroundStyle(.orange)
+                        }
+                        if AccountHealth.shared.states[service] == .expired {
+                            TQBanner(kind:.error,message:"请使用下方登录入口重新授权")
+                        }
+                        Button("检查 \(service.title) 连接") { Task { await AccountHealth.shared.check(service,force:true,recover:{ try await PlatformLogin.shared.refresh($0) }) } }
+                            .disabled(authenticating || (savedValues["\(service.rawValue).token"] ?? "").isEmpty || AccountHealth.shared.states[service] == .checking)
+                    }
+                    Section("登录") {
+                        if service == .anilist {
+                            TextField("Client ID",text:$anilistClientID).plainTextInput()
+                            Button("登录 AniList") { Task {
+                                authenticating = true
+                                appStore.error = nil
+                                await appStore.login(clientID:anilistClientID)
+                                if let token = TokenVault.read(), appStore.error == nil {
+                                    values["anilist.token"] = token
+                                    savedValues["anilist.token"] = token
+                                    do { try Credentials.write("anilist.token",token) } catch { self.error = error.localizedDescription }
+                                } else { error = appStore.error ?? "登录未完成" }
+                                authenticating = false
+                            } }.disabled(anilistClientID.isEmpty || authenticating)
+                        } else if service == .trakt || service == .mal {
+                            TextField("Client ID",text:value("\(service.rawValue).clientID")).plainTextInput()
+                            Button("登录 \(service.title)") { connect(service) }.disabled(authenticating || (values["\(service.rawValue).clientID"] ?? "").isEmpty)
+                            Button("刷新登录") { Task {
+                                authenticating = true; defer { authenticating = false }
+                                do { try await PlatformLogin.shared.refresh(service); reload(service) } catch { self.error = error.localizedDescription }
+                            } }.disabled(authenticating || (values["\(service.rawValue).refresh"] ?? "").isEmpty)
+                        } else {
+                            SecureField(service == .tmdb ? "API Read Access Token" : "Access Token",text:value("\(service.rawValue).token")).plainTextInput()
+                            if service == .tmdb {
+                                Label((values["tmdb.session"] ?? "").isEmpty ? "评分账号未登录" : "已保存评分会话 · 有效性见连接状态",systemImage:(values["tmdb.session"] ?? "").isEmpty ? "person.crop.circle" : "person.crop.circle.badge.checkmark")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                                Button("登录 TMDB 账号") { Task {
+                                    authenticating = true; defer { authenticating = false }
+                                    do {
+                                        let token = values["tmdb.token"] ?? ""
+                                        try Credentials.write("tmdb.token",token); savedValues["tmdb.token"] = token
+                                        try await PlatformLogin.shared.loginTMDB()
+                                        values["tmdb.session"] = Credentials.read("tmdb.session"); savedValues["tmdb.session"] = values["tmdb.session"]
+                                        error = ""
+                                    } catch { self.error = error.localizedDescription }
+                                } }.disabled(authenticating || (values["tmdb.token"] ?? "").isEmpty)
+                                if !Credentials.read("tmdb.session").isEmpty {
+                                    Button("退出 TMDB 评分账号",role:.destructive) { Task {
+                                        authenticating = true; defer { authenticating = false }
+                                        do { try await PlatformLogin.shared.logoutTMDB(); values["tmdb.session"] = ""; savedValues["tmdb.session"] = "" }
+                                        catch { self.error = error.localizedDescription }
+                                    } }.disabled(authenticating)
+                                }
+                            }
+                            if service == .bangumi {
+                                Button("验证并登录 Bangumi") { Task {
+                                    authenticating = true; defer { authenticating = false }
+                                    do { let token = (values["bangumi.token"] ?? "").trimmingCharacters(in:.whitespacesAndNewlines); bangumiAccount = try await CatalogAPI.shared.bangumiViewer(token:token); try Credentials.write("bangumi.token",token); savedValues["bangumi.token"] = token; error = "" }
+                                    catch { self.error = error.localizedDescription }
+                                } }.disabled(authenticating)
+                                if !bangumiAccount.isEmpty { Label("已登录：" + bangumiAccount,systemImage:"checkmark.circle").foregroundStyle(.green) }
+                            }
+                        }
+                    }
+                    Section("首次连接") {
+                        switch service {
+                        case .anilist:
+                            Link("创建 AniList 应用",destination:URL(string:"https://anilist.co/settings/developer")!)
+                            callbackRow("anishelf://oauth")
+                        case .mal:
+                            Link("创建 MyAnimeList 应用",destination:URL(string:"https://myanimelist.net/apiconfig")!)
+                            callbackRow("anishelf://oauth/mal")
+                        case .trakt:
+                            Link("创建 Trakt 应用",destination:URL(string:"https://trakt.tv/oauth/applications")!)
+                            callbackRow("http://localhost")
+                            Text("Redirect URI 填 http://localhost；登录时使用网页设备授权码。").font(.footnote)
+                        default:
+                            Link("获取 \(service.title) 令牌",destination:URL(string:service == .tmdb ? "https://www.themoviedb.org/settings/api" : "https://next.bgm.tv/demo/access-token")!)
+                        }
+                    }
+                    Section {
+                        if [.anilist,.trakt,.mal].contains(service) {
+                            DisclosureGroup("手动填写令牌") {
+                                SecureField("Access Token",text:value("\(service.rawValue).token")).plainTextInput()
+                                if service != .anilist { SecureField("Refresh Token",text:value("\(service.rawValue).refresh")).plainTextInput() }
+                            }
+                        }
+                    } footer: {
+                        Text("手动输入的令牌与 API Key 在保存后生效。登录、断开连接和数据操作立即生效。")
+                    }
+                    Section {
+                        if values["\(service.rawValue).token"]?.isEmpty == false {
+                            Button("断开 \(service.title)",role:.destructive) {
+                                do {
+                                    try Credentials.writeValues(["\(service.rawValue).token":"","\(service.rawValue).refresh":""])
+                                    if service == .anilist { appStore.logout() }
+                                    if service == .tmdb { try Credentials.write("tmdb.session",""); values["tmdb.session"] = ""; savedValues["tmdb.session"] = "" }
+                                    reload(service)
+                                    Task { await tracker.refreshLibrary(); await tracker.refreshHistory() }
+                                } catch { self.error = error.localizedDescription }
+                            }
+                        }
+                    }
+    }
+    private func callbackRow(_ address:String) -> some View {
+        LabeledContent("回调地址") {
+            Text(address).font(.footnote.monospaced()).textSelection(.enabled)
+            TQIconButton(systemImage:"doc.on.doc",label:"复制回调地址") { UIPasteboard.general.string = address }
+        }
+    }
+    @State private var revealedKeys: Set<String> = []
+    @ViewBuilder private var aiSettings: some View {
+                Section { Text("用于查找中文名、翻译简介和匹配平台条目。") }
+                ForEach(["openai","deepseek"],id:\.self) { service in
+                    Section(service == "openai" ? "OpenAI" : "DeepSeek") {
+                        HStack {
+                            if revealedKeys.contains(service) { TextField("API Key",text:value("\(service).key")).plainTextInput() }
+                            else { SecureField("API Key",text:value("\(service).key")).plainTextInput() }
+                            TQIconButton(systemImage:revealedKeys.contains(service) ? "eye.slash" : "eye",label:"切换 API Key 可见性") {
+                                if !revealedKeys.insert(service).inserted { revealedKeys.remove(service) }
+                            }
+                        }
+                    }
+                }
+    }
+    @ViewBuilder private var backupSettings: some View {
+            Section("导出") {
+                SecureField("备份密码（可选）",text:$archivePassword).textContentType(.newPassword)
+                Button(exportingArchive ? "正在生成备份…" : "导出全部应用数据") {
+                    exportingArchive = true
+                    Task {
+                        defer { exportingArchive = false }
+                        do {
+                            diagnosticExport = nil; exportName = "Taleqube-complete-backup"
+                            var credentials = try Credentials.readValuesChecked(Credentials.names + LibraryImportRecovery.cloudCredentialNames)
+                            if let token = try TokenVault.readChecked() { credentials["anilist.token"] = token }
+                            exportDocument = LibraryDocument(data:try await tracker.exportApplicationDataAsync(credentials:credentials,password:archivePassword)); exportFile = true
+                        } catch { self.error = error.localizedDescription }
+                    }
+                }.buttonStyle(.glassProminent).disabled(exportingArchive || importingArchive)
+                Text("包含资料库、评分进度、关联、同步队列、译文、观看记录、平台片单、偏好设置、诊断与账号密钥。设置备份密码后加密整个文件；不设密码时包含明文密钥。图片按需重新缓存。").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("导入") {
+                Button(readingArchive ? "正在读取备份…" : importingArchive ? "正在导入…" : "导入应用数据") { importFile = true }.buttonStyle(.glass).disabled(importingArchive || readingArchive)
+
+                if readingArchive { ProgressView("正在读取并检查备份…") }
+            }
+            if pendingArchive != nil {
+                Section("确认导入应用数据") {
+                    Text(importSummary).font(.callout)
+                    if pendingArchive.map(LibraryArchive.isEncrypted) == true { SecureField("备份密码",text:$importPassword) }
+                    Button("取消",role:.cancel) { pendingArchive = nil; importPassword = "" }
+                    Button("导入",role:.destructive) {
+                        guard let data = pendingArchive else { return }
+                        guard !CloudSync.shared.running else { error = "请等待云同步完成后再导入"; return }
+                        pendingArchive = nil
+                        importingArchive = true
+                        CloudSync.shared.importingBackup = true
+                        Task {
+                            defer { importingArchive = false; CloudSync.shared.importingBackup = false; importPassword = "" }
+                        do {
+                            let previousToken = try TokenVault.readChecked()
+                            do {
+                                try await tracker.importApplicationDataAsync(data,password:importPassword,writeCredential:{ values in
+                                    try Credentials.writeValues(values)
+                                    if let value = values["anilist.token"] {
+                                        if value.isEmpty { try TokenVault.delete() } else { try TokenVault.write(value) }
+                                    }
+                                })
+                            } catch {
+                                do { if let previousToken { try TokenVault.write(previousToken) } else { try TokenVault.delete() } }
+                                catch { throw APIError.message("导入失败，AniList 登录信息恢复失败：" + error.localizedDescription) }
+                                throw error
+                            }
+                            CloudSync.shared.reloadAfterImport(tracker)
+                            values = Dictionary(uniqueKeysWithValues:Credentials.names.map { ($0,Credentials.read($0)) }); savedValues = values
+                            Task { await appStore.restore(); try? await PosterCache.shared.setLimit(megabytes:cacheLimit); cacheUsage = await PosterCache.shared.usage() }
+                            dataNotice = "应用数据已导入"
+                        } catch { self.error = error.localizedDescription }
+                        }
+                    }
+                }
+            }
+            if !archiveReadError.isEmpty { TQBanner(kind:.error,message:archiveReadError) }
+            if !dataNotice.isEmpty { TQBanner(kind:.success,message:dataNotice) }
+
+    }
+    @ViewBuilder private var cacheSettings: some View {
+            Section("图片缓存") {
+                LabeledContent("已使用",value:ByteCountFormatter.string(fromByteCount:Int64(cacheUsage),countStyle:.file))
+                Picker("缓存上限",selection:$cacheLimit) {
+                    Text("不缓存").tag(0)
+                    ForEach(Array(Set([128,256,512,1024,2048,4096,cacheLimit])).filter { $0 > 0 }.sorted(),id:\.self) { value in
+                        Text("\(value) MiB").tag(value)
+                    }
+                }
+                .onChange(of:cacheLimit) { _,value in Task {
+                    managingCache = true; defer { managingCache = false }
+                    do { try await PosterCache.shared.setLimit(megabytes:value); cacheUsage = await PosterCache.shared.usage() }
+                    catch { self.error = error.localizedDescription }
+                } }
+                Button("清理全部图片缓存",role:.destructive) { Task {
+                    managingCache = true; defer { managingCache = false }
+                    do { try await PosterCache.shared.clear(); cacheUsage = await PosterCache.shared.usage() }
+                    catch { self.error = error.localizedDescription }
+                } }.disabled(managingCache)
+                Text("封面、背景、剧照和剧集图片共用此上限，空间不足时优先清理最久未使用的图片。").font(.caption).foregroundStyle(.secondary)
+            }
+
+    }
+    @ViewBuilder private var diagnosticsSettings: some View {
+            Section("诊断") {
+                Button("导出最近错误与警告") {
+                    do { let snapshot = DiagnosticLog.shared.prepareExport(); exportDocument = LibraryDocument(data:try snapshot.data()); diagnosticExport = snapshot; exportName = "Taleqube-diagnostics"; exportFile = true }
+                    catch { self.error = error.localizedDescription }
+                }
+                Text("仅导出上次成功导出之后、且最近 24 小时内的错误与警告。取消导出不会清除记录。").font(.caption).foregroundStyle(.secondary)
+            }
+
     }
     @MainActor private func beginReadingArchive(_ url:URL) {
         guard !readingArchive && !importingArchive else { return }
-        category = "数据"
+        path = ["备份与恢复"]
         pendingArchive = nil
         archiveReadError = ""
         dataNotice = ""
@@ -462,9 +561,9 @@ struct TraktDeviceLoginView:View {
             Form {
                 if let code {
                     Section("Trakt 授权码") {
-                        Text(code.user_code).font(.title.monospaced()).textSelection(.enabled)
-                        Button("复制授权码") { UIPasteboard.general.string = code.user_code }
-                        Link("打开 Trakt 授权网页",destination:code.verification_url)
+                        Text(code.user_code).font(.system(size:40,weight:.bold,design:.monospaced)).tracking(4).textSelection(.enabled).frame(maxWidth:.infinity).tqCard()
+                        Button("复制授权码",systemImage:"doc.on.doc") { UIPasteboard.general.string = code.user_code }.buttonStyle(.glass)
+                        Link("打开 Trakt 授权网页",destination:code.verification_url).buttonStyle(.glassProminent)
                         Text("在网页输入授权码并允许访问，完成后返回 Taleqube。授权成功后此窗口会自动关闭。")
                     }
                 }
@@ -475,6 +574,7 @@ struct TraktDeviceLoginView:View {
             .navigationTitle("登录 Trakt")
             .toolbar { ToolbarItem(placement:.cancellationAction) { Button("关闭") { dismiss() } } }
         }
+        .presentationDetents([.medium])
         .task {
             do {
                 try await PlatformLogin.shared.loginTrakt { code = $0 }

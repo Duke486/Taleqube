@@ -262,8 +262,8 @@ struct CloudQueueCategory:Identifiable {
             let storage = try tracker.cloudStorage()
             phase = "扫描云端提交"; log(phase)
             let transport = try await Task.detached(priority:.utility) { try factory(config) }.value
-            let libraryID = try storage.db.state("cloud.encryptedLibrary")
             let material = try await Task.detached(priority:.utility) {
+                let libraryID = try storage.db.state("cloud.encryptedLibrary")
                 let supplied = try materialFactory()
                 guard let libraryID else { return supplied }
                 guard let resolved = try supplied ?? CloudKeyStore.load(), resolved.libraryID.lowercased() == libraryID else {

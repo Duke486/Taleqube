@@ -14,11 +14,11 @@ import Foundation
         check(bookRecord.matchingPlatforms.count == 3 && !bookRecord.needsMatching(.tmdb) && !bookRecord.needsMatching(.trakt),"Book inspection considers only three book platforms")
         check(!bookRecord.needsMatching(.anilist) && bookRecord.needsMatching(.mal),"Inspection recognizes the source platform and missing associations")
         check(bookRecord.needsMatching(.mal),"Missing platform remains unmatched")
-        try noEntryStore.admit(bookRecord,using:book)
+        try await noEntryStore.admit(bookRecord,using:book)
         let pendingBook = Work(source:.mal,remoteID:"pending",kind:.manga,title:"Book")
         noEntryStore.backup.deliveries.append(Delivery(record:bookRecord,target:pendingBook))
         check(noEntryStore.persist(),"Pending delivery fixture persists")
-        noEntryStore.setNoEntry([book.id],platform:.mal)
+        await noEntryStore.setNoEntry([book.id],platform:.mal)
         check(noEntryStore.backup.deliveries.isEmpty,"Batch no-entry removes pending platform deliveries")
         let noEntryReopened = TrackingStore(directory:noEntryDirectory,api:api)
         check(noEntryReopened.record(book).hasNoEntry(.mal) && !noEntryReopened.record(book).needsMatching(.mal) && !noEntryReopened.record(book).isPlatformEnabled(.mal),"Batch no-entry survives reopening, completes inspection and disables sync")
@@ -45,7 +45,7 @@ import Foundation
             check(!reopened.shouldAttemptMatching(platform) && !reopened.isPlatformEnabled(platform),"Inspection does not restart matching or enable sync for no-entry")
         }
         var noEntryExternalRecord = TrackingRecord(work:external); noEntryExternalRecord.setNoEntry(.mal)
-        noEntryStore.saveAssociations(noEntryExternalRecord)
+        await noEntryStore.saveAssociations(noEntryExternalRecord)
         check(TrackingStore(directory:noEntryDirectory,api:api).record(external).hasNoEntry(.mal),"Non-library association cache persists no-entry")
         let unchangedDirectory = directory.appending(path:"unchanged")
         let unchanged = TrackingStore(directory:unchangedDirectory,api:api)
@@ -83,24 +83,24 @@ import Foundation
         let store = TrackingStore(directory:directory,api:api)
         var source = TrackingRecord(work:ani)
         source.links = ["anilist":ani,"tmdb":tmdb]; source.prepareUnits()
-        store.saveAssociations(source)
+        await store.saveAssociations(source)
         let canonical = try LibraryIdentity.canonical(source,using:tmdb)
         check(store.record(tmdb).platformLinks?.contains(where:{ $0.id == ani.id }) == true,"Pre-import association follows the canonical platform identity")
         var next = canonical
         _ = next.setPlatformAssociation(mal)
-        store.saveAssociations(next)
+        await store.saveAssociations(next)
         let reopened = TrackingStore(directory:directory,api:api)
         check(reopened.record(tmdb).platformLinks?.count == 2 && reopened.record(ani).platformLinks?.count == 2,"Both platform entry points recover the latest associations after restart")
         check(reopened.backup.records.isEmpty,"Association persistence does not admit the work")
 
         next.ensureSeason(1,title:"Season 1")
-        try store.admit(next,using:tmdb)
+        try await store.admit(next,using:tmdb)
         var edited = store.record(tmdb)
         edited.score = 8
         edited.viewingUnits?[0].markThrough(3)
         var removed = store.record(tmdb)
         removed.platformLinks?.removeAll { $0.id == mal.id }; removed.links["mal"] = nil
-        store.saveAssociations(removed)
+        await store.saveAssociations(removed)
 
         check(await store.saveProgressChanges(edited,from:next),"Progress from an already open editor saves after association changes")
         check(store.record(tmdb).platformLinks?.contains(where:{ $0.id == mal.id }) == false,"Saving stale editor progress cannot restore removed links")
@@ -108,15 +108,15 @@ import Foundation
         let identityStore = TrackingStore(directory:directory.appending(path:"identity"),api:api)
         var externalRecord = TrackingRecord(work:ani)
         externalRecord.links = ["anilist":ani,"tmdb":tmdb]
-        identityStore.saveAssociations(externalRecord)
-        try identityStore.admit(TrackingRecord(work:tmdb),using:tmdb)
+        await identityStore.saveAssociations(externalRecord)
+        try await identityStore.admit(TrackingRecord(work:tmdb),using:tmdb)
         check(identityStore.isInLibrary(ani),"Cached canonical identity excludes a separate platform entry from imports")
         let sharedID = Work(source:.trakt,remoteID:"other",kind:.tv,title:"Series",tmdbID:77)
         check(identityStore.isInLibrary(sharedID),"Platform-provided TMDB ID also resolves an imported canonical work")
         var indexed = identityStore.record(tmdb)
         let extra = Work(source:.mal,remoteID:"extra",kind:.tv,title:"Series")
         _ = indexed.setPlatformAssociation(extra)
-        identityStore.saveAssociations(indexed)
+        await identityStore.saveAssociations(indexed)
         check(identityStore.isInLibrary(extra),"Library identity index invalidates after association edits")
         var snapshot = TrackingRecord(work:Work(source:.mal,remoteID:"snapshot",kind:.tv,title:"Series"))
         snapshot.links["tmdb"] = tmdb
@@ -213,7 +213,7 @@ import Foundation
 
         let retargeted = try LibraryIdentity.canonical(ranking,using:Work(source:.tmdb,remoteID:"retarget",kind:.tv,title:"Corrected series"))
         check(retargeted.retainedSeasonTracking?.first(where:{ $0.season == 4 })?.trackingMarked == false && retargeted.aggregatedSeasonStatus == "已完成","Changing the TMDB identity preserves marked and unmarked season tracking")
-        summaryReopened.updateStatus([tmdb.id],to:"已暂停")
+        await summaryReopened.updateStatus([tmdb.id],to:"已暂停")
         let quickState = TrackingStore(directory:summaryDirectory,api:api).record(tmdb)
         check(quickState.status == "已暂停" && quickState.viewingUnits?[first].status == "已暂停" && quickState.viewingUnits?[second].status == "已暂停","Poster status actions persist consistently with tracked season aggregation")
         check(quickState.viewingUnits?[special].status == "重温中" && quickState.viewingUnits?[seasonIndex(4,in:quickState)].trackingMarked == false,"Poster status changes leave specials and unmarked future seasons alone")
@@ -238,9 +238,9 @@ import Foundation
         try failedDB.execute("CREATE TRIGGER reject_delete BEFORE DELETE ON roots BEGIN SELECT RAISE(ABORT,'injected write failure'); END")
         var invalid = failure.record(tmdb); invalid.score = 10
         check(await failure.save(invalid) == false && failure.record(tmdb).score == 6,"Failed progress writes restore the committed record")
-        failure.updateStatus([tmdb.id],to:"已完成")
+        await failure.updateStatus([tmdb.id],to:"已完成")
         check(failure.record(tmdb).status != "已完成","Failed status writes restore the committed status")
-        failure.deleteRecords([tmdb.id])
+        await failure.deleteRecords([tmdb.id])
         check(failure.isInLibrary(tmdb),"Failed deletion preserves the committed library record")
         try failedDB.execute("DROP TRIGGER reject_update"); try failedDB.execute("DROP TRIGGER reject_delete")
 
@@ -250,6 +250,28 @@ import Foundation
         check(await first.save(TrackingRecord(work:tmdb,score:8)),"First writer commits")
         check(await second.save(TrackingRecord(work:tmdb,score:2)) == false,"Stale writer cannot overwrite another store's changes")
         check(TrackingStore(directory:concurrentDirectory,api:api).record(tmdb).score == 8,"Concurrent change rejection preserves disk data")
+
+        let blockedDirectory = directory.appending(path:"blocked-writer")
+        let responsive = TrackingStore(directory:blockedDirectory,api:api)
+        let film = Work(source:.tmdb,remoteID:"blocked",kind:.movie,title:"Blocked writer")
+        try await responsive.admit(TrackingRecord(work:film,status:"计划中"),using:film)
+        let competingConnection = try LibraryDatabase(directory:blockedDirectory)
+        let releaseWriter = DispatchSemaphore(value:0)
+        let transaction = AsyncStream.makeStream(of:Void.self)
+        let blocker = Task.detached {
+            defer { transaction.continuation.finish() }
+            return try competingConnection.transaction {
+                transaction.continuation.yield(())
+                return releaseWriter.wait(timeout:.now() + 3) == .success
+            }
+        }
+        for await _ in transaction.stream { break }
+        let edit = Task { await responsive.updateStatus([film.id],to:"进行中") }
+        while responsive.record(film).status != "进行中" { await Task.yield() }
+        releaseWriter.signal()
+        check(try await blocker.value,"Status editing yields the main actor while SQLite is busy")
+        await edit.value
+        check(TrackingStore(directory:blockedDirectory,api:api).record(film).status == "进行中","Status change is durable after the competing transaction commits")
 
         let archive = try first.exportApplicationData(credentials:["anilist.token":"new-token"])
         let targetDirectory = directory.appending(path:"import")

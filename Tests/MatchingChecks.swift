@@ -43,7 +43,7 @@ import Foundation
             if MatchingFixture.requests.contains(where:{ $0.url?.path.hasSuffix("/translations/zh") == true }) { break }
             try await Task.sleep(for:.milliseconds(5))
         }
-        _ = try store.clearWorkCache(from:trakt)
+        _ = try await store.clearWorkCache(from:trakt)
         await localization.value
         check(store.titleTranslation(trakt) == nil && store.overviewTranslation(trakt) == nil,"Metadata response started before cache reset cannot repopulate cleared translations")
         MatchingFixture.reset("first")
@@ -57,25 +57,25 @@ import Foundation
         let sourceWork = Work(source:.anilist,remoteID:"301",kind:.tv,title:"来源标题",image:"source.jpg",year:"2024",rating:7)
         let tmdbWork = Work(source:.tmdb,remoteID:"302",kind:.tv,title:"TMDB 标题",image:"tmdb.jpg",year:"2020",rating:8)
         check(shelfStore.platformDisplay(sourceWork).image == "source.jpg","Unmatched platform entries retain source artwork")
-        shelfStore.setTitle("旧来源译名",for:sourceWork,origin:"AI 翻译")
+        await shelfStore.setTitle("旧来源译名",for:sourceWork,origin:"AI 翻译")
         var association = TrackingRecord(work:sourceWork)
         association.links["tmdb"] = tmdbWork
-        shelfStore.saveAssociations(association)
+        await shelfStore.saveAssociations(association)
         let matchedDisplay = shelfStore.platformDisplay(sourceWork)
         check(matchedDisplay.title == "TMDB 标题" && matchedDisplay.image == "tmdb.jpg","Matched platform entries display TMDB title and artwork instead of old source translations")
         check(matchedDisplay.id == sourceWork.id && matchedDisplay.year == sourceWork.year && matchedDisplay.rating == sourceWork.rating && !shelfStore.isInLibrary(sourceWork),"Presentation preserves platform identity and metadata without admitting entries")
-        shelfStore.setTitle("人工改名",for:tmdbWork)
+        await shelfStore.setTitle("人工改名",for:tmdbWork)
         check(shelfStore.platformDisplay(sourceWork).title == "人工改名","Manual canonical title edits appear on platform shelves")
-        shelfStore.setTitle("AI 改名",for:tmdbWork,origin:"AI 翻译")
+        await shelfStore.setTitle("AI 改名",for:tmdbWork,origin:"AI 翻译")
         check(shelfStore.platformDisplay(sourceWork).title == "AI 改名","AI canonical title edits appear on platform shelves")
         let reopened = TrackingStore(directory:shelfDirectory,api:api,intelligence:noAI)
         check(reopened.platformDisplay(sourceWork).title == "AI 改名" && reopened.platformDisplay(sourceWork).image == "tmdb.jpg","Matched presentation and edited title survive reopening")
-        try shelfStore.admit(association,using:tmdbWork)
+        try await shelfStore.admit(association,using:tmdbWork)
         check(shelfStore.platformDisplay(sourceWork).title == "AI 改名","Imported platform entries use the same canonical title override")
         let replacement = Work(source:.tmdb,remoteID:"303",kind:.tv,title:"修正匹配",image:"replacement.jpg")
         var corrected = shelfStore.record(sourceWork)
         corrected.links["tmdb"] = replacement
-        shelfStore.saveAssociations(corrected)
+        await shelfStore.saveAssociations(corrected)
         check(shelfStore.platformDisplay(sourceWork).title == "修正匹配" && shelfStore.platformDisplay(sourceWork).image == "replacement.jpg","Rematching replaces the displayed title and cover without leaking old overrides")
         let book = Work(source:.anilist,remoteID:"304",kind:.manga,title:"漫画",image:"book.jpg")
         check(shelfStore.platformDisplay(book).title == "漫画" && shelfStore.platformDisplay(book).image == "book.jpg","Book presentation remains unchanged")
@@ -94,7 +94,7 @@ import Foundation
         check(recoveredQuery?.remoteID == "20","Malformed query schema falls back to source titles after one repair")
         check(MediaLanguage.searchTerms(["  Native\n Title  ","https://bad.example","site:example title","Native Title"]) == ["Native Title"],"Search words normalize whitespace and reject URLs and operators")
         do {
-            _ = try ai.parsedResponse(["choices":[["finish_reason":"length","message":["content":"{}"]]]])
+            _ = try await ai.parsedResponse(["choices":[["finish_reason":"length","message":["content":"{}"]]]])
             preconditionFailure("Truncated completion accepted")
         } catch MatchingFormatError.truncated { check(true,"Finish reason rejects even syntactically valid truncated output") }
         let shared = SharedAIRequest<Int> { try await Task.sleep(nanoseconds:80_000_000); return 7 }

@@ -31,27 +31,27 @@ struct BookDetailSections: View {
             }
             if let characters = details.characters, !characters.edges.isEmpty {
                 HStack {
-                    Text("角色").font(.headline); Spacer()
-                    Button("全部角色") { peopleSheet = BookPeopleRoute(staff:false) }.font(.subheadline)
+                    TQSectionHeader("角色"); Spacer()
+                    Button("全部角色",systemImage:"chevron.right") { peopleSheet = BookPeopleRoute(staff:false) }.font(.subheadline)
                 }
                 ScrollView(.horizontal) {
                     LazyHStack(alignment:.top,spacing:12) {
                         ForEach(characters.edges.prefix(12)) { edge in
                             Button { person = BookPersonRoute(edge:edge,staff:false) } label: {
                                 VStack(alignment:.leading,spacing:6) {
-                                    BookPersonImage(person:edge.node,owner:owner).frame(width:96,height:128).clipShape(.rect(cornerRadius:12))
+                                    BookPersonImage(person:edge.node,owner:owner).frame(width:96,height:128).clipShape(.rect(cornerRadius:14))
                                     Text(edge.node.displayName).font(.subheadline).lineLimit(2)
                                     Text(edge.roleTitle).font(.caption).foregroundStyle(.secondary)
                                 }.frame(width:96,alignment:.leading)
                             }.buttonStyle(.plain).matchedTransitionSource(id:edge.id,in:transition)
                         }
                     }
-                }.scrollIndicators(.hidden)
+                }.horizontalShelfScrolling()
             }
             if let staff = details.staff, !staff.edges.isEmpty {
                 HStack {
-                    Text("创作者").font(.headline); Spacer()
-                    Button("全部创作者") { peopleSheet = BookPeopleRoute(staff:true) }.font(.subheadline)
+                    TQSectionHeader("创作者"); Spacer()
+                    Button("全部创作者",systemImage:"chevron.right") { peopleSheet = BookPeopleRoute(staff:true) }.font(.subheadline)
                 }
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:220),alignment:.leading)],alignment:.leading,spacing:16) {
                     ForEach(staff.edges.prefix(4)) { edge in
@@ -61,7 +61,7 @@ struct BookDetailSections: View {
                 }
             }
             if !(details.relations?.edges.isEmpty ?? true) {
-                Text("关联作品").font(.headline)
+                TQSectionHeader("关联作品")
                 if (details.relations?.edges.count ?? 0) > 6 {
                     Picker("关联类型",selection:$filter) { ForEach(["全部","书籍","动画"],id:\.self) { Text($0).tag($0) } }.pickerStyle(.segmented)
                 }
@@ -77,10 +77,10 @@ struct BookDetailSections: View {
                             }.buttonStyle(.plain).matchedTransitionSource(id:relation.node.catalogWork.id,in:transition)
                         }
                     }
-                }.scrollIndicators(.hidden)
+                }.horizontalShelfScrolling()
             }
             VStack(alignment:.leading,spacing:12) {
-                Text("书籍资料").font(.headline)
+                TQSectionHeader("书籍资料")
                 if let date = details.startDate?.display, !date.isEmpty { LabeledContent("开始发行",value:date) }
                 if let date = details.endDate?.display, !date.isEmpty { LabeledContent("完结日期",value:date) }
                 if let n = details.volumes, n > 0 { LabeledContent("总卷数",value:"\(n) 卷") }
@@ -89,18 +89,19 @@ struct BookDetailSections: View {
                 if let names = details.synonyms, !names.isEmpty {
                     DisclosureGroup("别名") { Text(names.joined(separator:"\n")).frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled) }
                 }
-            }.font(.subheadline)
+            }.font(.subheadline).tqCard(theme?.card.color ?? Color(.secondarySystemBackground))
             if let links = details.externalLinks, !links.isEmpty {
                 VStack(alignment:.leading,spacing:12) {
-                    Text("外部链接").font(.headline)
+                    TQSectionHeader("外部链接")
                     PlatformRatingLayout(spacing:8) {
                     ForEach(links) { link in
                         if let url = link.url.flatMap(URL.init(string:)), ["http","https"].contains(url.scheme ?? "") {
                             Link(destination:url) {
-                                Label(link.site,systemImage:"arrow.up.right").font(.caption.weight(.medium))
+                                Label(link.site,systemImage:"arrow.up.right").font(.subheadline.weight(.medium))
                                     .foregroundStyle(theme?.accent.color ?? .accentColor)
-                                    .padding(.horizontal,10).padding(.vertical,7)
+                                    .padding(.horizontal,12).frame(minHeight:36)
                                     .background(theme?.raised.color ?? Color.secondary.opacity(0.12),in:Capsule())
+                                    .frame(minHeight:44).contentShape(Capsule())
                             }.buttonStyle(.plain)
                         }
                     }
@@ -164,8 +165,8 @@ private struct BookPeopleView: View {
                             .buttonStyle(.plain).matchedTransitionSource(id:edge.id,in:transition)
                     }
                 }
-                if let error { Text(error).foregroundStyle(.red).font(.caption) }
-                if more { Button(loading ? "加载中…" : "加载更多") { Task { await load() } }.disabled(loading).padding() }
+                if let error { TQBanner(kind:.warning,message:error) }
+                if more { Button(loading ? "加载中…" : "加载更多") { Task { await load() } }.buttonStyle(.glass).disabled(loading).frame(maxWidth:.infinity).padding() }
             }.padding(20).navigationTitle(staff ? "创作者" : "角色").inlineNavigationTitle()
                 .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } } }
         }.onAppear { if edges.isEmpty { edges = initial?.edges ?? []; more = initial?.pageInfo?.hasNextPage == true } }
@@ -210,7 +211,7 @@ private struct BookPersonView: View {
                         Text(MediaLanguage.plainText(description.replacingOccurrences(of:"~!",with:"").replacingOccurrences(of:"!~",with:""))).textSelection(.enabled)
                     }
                     if !works.isEmpty {
-                        Text(route.staff ? "参与作品" : "登场作品").font(.headline)
+                        TQSectionHeader(route.staff ? "参与作品" : "登场作品")
                         LazyVGrid(columns:[GridItem(.adaptive(minimum:120),alignment:.top)],alignment:.leading,spacing:16) {
                             ForEach(works) { media in
                                 Button { selected = media.catalogWork } label: {
@@ -219,8 +220,8 @@ private struct BookPersonView: View {
                             }
                         }
                     }
-                    if let error { Text(error).font(.caption).foregroundStyle(.red) }
-                    if more { Button(loading ? "加载中…" : error == nil ? "加载更多作品" : "重试") { Task { await load() } }.disabled(loading) }
+                    if let error { TQBanner(kind:.warning,message:error) }
+                    if more { Button(loading ? "加载中…" : error == nil ? "加载更多作品" : "重试") { Task { await load() } }.buttonStyle(.glass).disabled(loading).frame(maxWidth:.infinity) }
                 }.padding(20)
             }.navigationTitle(route.staff ? "创作者资料" : "角色资料").inlineNavigationTitle()
                 .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } } }
@@ -260,11 +261,11 @@ struct ScreenCreditsSection: View {
     var body:some View {
         VStack(alignment:.leading,spacing:20) {
             if !credits.cast.isEmpty {
-                Text("演员与角色").font(.headline)
+                TQSectionHeader("演员与角色")
                 people(credits.cast,cast:true)
             }
             if !credits.crew.isEmpty {
-                Text("主创").font(.headline)
+                TQSectionHeader("主创")
                 people(credits.crew,cast:false)
             }
             if !credits.facts.isEmpty {
@@ -280,7 +281,7 @@ struct ScreenCreditsSection: View {
                 .background(theme?.card.color ?? Color.secondary.opacity(0.08),in:.rect(cornerRadius:16))
             }
             if loading { ProgressView("加载演职员资料…") }
-            if let error { Text(error).font(.caption).foregroundStyle(.secondary); Button("重试演职员资料") { revision += 1 }.font(.caption) }
+            if let error { TQBanner(kind:.warning,message:error,actionTitle:"重试演职员资料",action:{ revision += 1 }) }
         }
         .task(id:revision) {
             loading = true; error = nil; defer { loading = false }
@@ -310,7 +311,7 @@ struct ScreenCreditsSection: View {
                         .matchedTransitionSource(id:"\(cast ? "cast" : "crew")-\(person.id)",in:transition)
                 }
             }
-        }.scrollIndicators(.hidden)
+        }.horizontalShelfScrolling()
     }
 }
 
@@ -376,7 +377,7 @@ private struct ScreenPersonView: View {
                         }
                     }
                     if loading { ProgressView() }
-                    if let error { Text(error).font(.caption).foregroundStyle(.secondary); Button("重试") { revision += 1 } }
+                    if let error { TQBanner(kind:.warning,message:error,actionTitle:"重试",action:{ revision += 1 }) }
                 }.padding(20)
             }.navigationTitle("演职员资料").inlineNavigationTitle()
                 .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } } }

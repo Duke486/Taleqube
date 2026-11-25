@@ -179,8 +179,7 @@ struct PosterCard: View {
                 .clipShape(.rect(cornerRadius: 12))
                 .overlay(alignment: .topTrailing) {
                     if let score = media.averageScore {
-                        Text("\(score)%").font(.caption2.bold()).padding(7)
-                            .glassEffect(.regular, in: .capsule).padding(8)
+                        TQScoreBadge(score:Double(score),label:"平台均分，\(score) 分").padding(7)
                     }
                 }
                 .overlay(alignment: .bottomTrailing) { if media.type == .manga, ["MANGA","ONE_SHOT","NOVEL"].contains(media.format ?? "") { BookBadge(isNovel:media.format == "NOVEL") } }

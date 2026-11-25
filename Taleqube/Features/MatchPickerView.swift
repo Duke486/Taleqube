@@ -6,8 +6,8 @@ struct MatchPickerView: View {
     var initial: Work?
     var allowsMultiple = false
     var existingIDs: Set<String> = []
-    var onConfirmMany: (([Work]) -> Bool)? = nil
-    var onConfirm: (Work) -> Void
+    var onConfirmMany: (([Work]) async -> Bool)? = nil
+    var onConfirm: (Work) async -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(TrackingStore.self) private var tracker
     @State private var query = ""
@@ -22,42 +22,58 @@ struct MatchPickerView: View {
     @State private var notices: [String] = []
     @State private var loading = false
     @State private var revision = UUID()
-    private func confirmImmediately(_ candidate:Work) {
-        if allowsMultiple {
-            if onConfirmMany?([candidate]) == true { dismiss() }
-            else { notices.append("保存失败，请重试") }
-        } else { onConfirm(candidate); dismiss() }
+    @State private var confirming = false
+
+    private func confirm(_ candidates:[Work]) {
+        guard !confirming, let first = candidates.first else { return }
+        confirming = true
+        Task {
+            defer { confirming = false }
+            if allowsMultiple {
+                if await onConfirmMany?(candidates) == true { dismiss() }
+                else { notices.append("保存失败，请重试") }
+            } else {
+                await onConfirm(first)
+                dismiss()
+            }
+        }
+    }
+
+    private var confirmButton: some View {
+        Button(allowsMultiple ? "添加 \(selections.count) 个条目" : "确认关联") {
+            if allowsMultiple { confirm(selections.values.sorted { $0.id < $1.id }) }
+            else if let chosen { confirm([chosen]) }
+        }.buttonStyle(.glassProminent).disabled(confirming || (allowsMultiple ? selections.isEmpty : chosen == nil))
     }
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    HStack(spacing:12) {
-                        Poster(work:work).frame(width:40,height:60)
-                        VStack(alignment:.leading) { Text(tracker.display(work).title).font(.headline); Text("\(work.typeTitle) · \(work.year)").font(.caption).foregroundStyle(.secondary) }
+                HStack(spacing:12) {
+                    Poster(work:work).frame(width:40,height:60)
+                    VStack(alignment:.leading,spacing:4) {
+                        Text(tracker.display(work).title).font(.headline)
+                        Text([work.typeTitle,work.year].filter { !$0.isEmpty }.joined(separator:" · "))
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
-                    TextField("搜索 \(platform.title)",text:$query).submitLabel(.search).onSubmit { revision = UUID() }
-                    Button("搜索") { revision = UUID() }.buttonStyle(.borderless)
-                    if loading { ProgressView("搜索中…") }
-                    if !terms.isEmpty { Text(terms.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary) }
-                    ForEach(notices,id:\.self) { Text($0).font(.caption).foregroundStyle(.orange) }
                 }
-                Section("搜索结果") {
+                Section {
+                    if loading { ProgressView("搜索中…") }
+                    ForEach(notices,id:\.self) { TQBanner(kind:.warning,message:$0) }
                     ForEach(results) { candidate in
                         HStack(spacing:0) {
-                            Button { confirmImmediately(candidate) } label: {
+                            Button { confirm([candidate]) } label: {
                                 HStack(spacing:12) {
                                     Poster(work:candidate).frame(width:52,height:78)
                                     VStack(alignment:.leading,spacing:5) {
                                         Text(candidate.title).font(.headline).foregroundStyle(.primary)
                                         if candidate.original != candidate.title { Text(candidate.original).font(.caption).foregroundStyle(.secondary) }
-                                        Text("\(candidate.typeTitle) · \(candidate.year) · \(candidate.remoteID)").font(.caption).foregroundStyle(.secondary)
+                                        Text([candidate.typeTitle,candidate.year,candidate.remoteID].filter { !$0.isEmpty }.joined(separator:" · ")).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                     }
                                     Spacer()
                                 }.padding(.vertical,6).contentShape(Rectangle())
                             }.buttonStyle(.borderless)
                             if allowsMultiple && existingIDs.contains(candidate.id) {
-                                Text("已添加").font(.caption).foregroundStyle(.secondary)
+                                TQStatusPill(status:"已添加")
                             } else {
                                 Button {
                                     if allowsMultiple {
@@ -65,13 +81,13 @@ struct MatchPickerView: View {
                                     } else { chosen = candidate }
                                 } label: {
                                     Image(systemName:(allowsMultiple ? selections[candidate.id] != nil : chosen?.id == candidate.id) ? "checkmark.circle.fill" : "circle")
-                                        .frame(width:44,height:44)
+                                        .font(.system(size:24)).frame(width:44,height:44)
                                 }.buttonStyle(.borderless).accessibilityLabel("选择 \(candidate.title)")
                             }
                         }
                         .contentShape(.contextMenuPreview,.rect(cornerRadius:12))
                         .contextMenu {
-                            Button("选择此项",systemImage:"checkmark") { confirmImmediately(candidate) }
+                            Button("选择此项",systemImage:"checkmark") { confirm([candidate]) }
                         } preview: {
                             VStack(alignment:.leading,spacing:12) {
                                 Poster(work:candidate).frame(width:240,height:360)
@@ -79,19 +95,20 @@ struct MatchPickerView: View {
                                 Text(candidate.overview).font(.caption).lineLimit(6)
                             }.padding().frame(width:272)
                         }
-                        .disabled(allowsMultiple && existingIDs.contains(candidate.id))
+                        .swipeActions { Button("关联") { confirm([candidate]) } }
+                        .disabled(confirming || (allowsMultiple && existingIDs.contains(candidate.id)))
                     }
                     if hasMore && !results.isEmpty {
-                        Button(paging ? "加载中…" : "加载更多") { Task { await loadMore() } }.disabled(paging || loading)
-                    }
-                    if results.isEmpty && !loading { Text("没有匹配作品，可以修改搜索词后重试。").foregroundStyle(.secondary) }
-                }
-                if allowsMultiple && !selections.isEmpty {
-                    Section("已选 \(selections.count) 项") {
-                        ForEach(selections.values.sorted { $0.id < $1.id }) { value in
-                            HStack { Text(value.title); Spacer(); Button("取消选择") { selections[value.id] = nil }.buttonStyle(.borderless) }
+                        HStack {
+                            Spacer()
+                            if paging { ProgressView() }
+                            else { Button("加载更多") { Task { await loadMore() } }.disabled(loading) }
+                            Spacer()
                         }
                     }
+                    if results.isEmpty && !loading { Text("没有匹配作品，可以修改搜索词后重试。").foregroundStyle(.secondary) }
+                } header: { Text("搜索结果") } footer: {
+                    if !terms.isEmpty { Text(terms.joined(separator:" · ")) }
                 }
                 if let chosen, !allowsMultiple {
                     Section("已选择") {
@@ -100,19 +117,31 @@ struct MatchPickerView: View {
                     }
                 }
             }
+            .listStyle(.insetGrouped)
+            .searchable(text: $query, placement:.navigationBarDrawer(displayMode:.always), prompt: "搜索 " + platform.title)
+            .onSubmit(of: .search) { revision = UUID() }
             .navigationTitle("关联 \(platform.title)")
             .inlineNavigationTitle()
             .toolbar {
-                ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() }.disabled(confirming) }
                 ToolbarItem(placement:.confirmationAction) {
-                    Button(allowsMultiple ? "添加 \(selections.count) 个条目" : "确认关联") {
-                        if allowsMultiple {
-                            if onConfirmMany?(selections.values.sorted { $0.id < $1.id }) == true { dismiss() }
-                            else { notices.append("保存失败，请重试") }
-                        } else if let chosen { onConfirm(chosen); dismiss() }
-                    }.buttonStyle(.glassProminent).disabled(allowsMultiple ? selections.isEmpty : chosen == nil)
+                    if !allowsMultiple { confirmButton }
                 }
             }
+            .safeAreaBar(edge:.bottom) { if allowsMultiple {
+                TQFloatingActionBar {
+                    if !selections.isEmpty {
+                        ScrollView(.horizontal) { HStack {
+                            ForEach(selections.values.sorted { $0.id < $1.id }) { value in
+                                Button { selections[value.id] = nil } label: {
+                                    Label(value.title,systemImage:"xmark").lineLimit(1).padding(8).frame(minHeight:44)
+                                }.accessibilityLabel("取消选择 " + value.title)
+                            }
+                        } }.horizontalShelfScrolling()
+                    }
+                    confirmButton
+                }
+            } }
             .task(id:revision) {
                 if query.isEmpty { query = tracker.display(work).title }
                 if results.isEmpty, let initial { results = [initial]; chosen = initial }
@@ -130,7 +159,7 @@ struct MatchPickerView: View {
                 } catch is CancellationError { }
                 catch { if !Task.isCancelled { notices = [error.localizedDescription] } }
             }
-        }.presentationDetents([.large]).presentationSizing(.form)
+        }.presentationDetents([.large]).presentationSizing(.form).interactiveDismissDisabled(confirming)
     }
     private func loadMore() async {
         let generation = revision

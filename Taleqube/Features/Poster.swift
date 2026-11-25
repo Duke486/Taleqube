@@ -125,14 +125,26 @@ actor PosterCache {
         try FileManager.default.createDirectory(at:ownerFile.deletingLastPathComponent(),withIntermediateDirectories:true)
         try JSONEncoder().encode(Ownership(addresses:owners,invalidated:invalidated)).write(to:ownerFile,options:.atomic)
     }
+    private var ownerWrite:Task<Void,Never>?
+    private func registerOwner(_ owner:String?,address:String) async {
+        loadOwners()
+        if let owner, owners[owner,default:[]].insert(address).inserted, ownerWrite == nil {
+            ownerWrite = Task {
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                ownerWrite = nil
+                do { try saveOwners() }
+                catch { await DiagnosticLog.shared.record("warning",component:"artwork-cache",message:"图片缓存索引写入失败：" + error.localizedDescription) }
+            }
+        }
+        await ownerWrite?.value
+    }
     private var limit: Int { max(0, UserDefaults.standard.object(forKey:Self.limitKey) as? Int ?? 512) * 1_048_576 }
     func data(for address:String,owner:String? = nil,retention:ArtworkRetention = .standard) async throws -> Data {
-        loadOwners()
-        if let owner, owners[owner]?.contains(address) != true {
-            owners[owner,default:[]].insert(address)
-            do { try saveOwners() }
-            catch { await DiagnosticLog.shared.record("warning",component:"artwork-cache",message:"图片缓存索引写入失败：" + error.localizedDescription) }
-        }
+        let ownerGeneration = generation, ownerRemoval = removals[address]
+        await registerOwner(owner,address:address)
+        try Task.checkCancellation()
+        guard generation == ownerGeneration, removals[address] == ownerRemoval else { throw CancellationError() }
         do { try register(address,retention:retention); try trim() }
         catch { await DiagnosticLog.shared.record("warning",component:"artwork-cache",message:"图片缓存整理失败：" + error.localizedDescription) }
         guard let url = URL(string:address), url.scheme == "https" else { throw URLError(.badURL) }
@@ -205,12 +217,10 @@ actor PosterCache {
     func image(for address:String,owner:String? = nil,retention:ArtworkRetention = .standard,maxPixelSize:Int = 0) async throws -> UIImage {
         let pixels = Self.pixelBucket(maxPixelSize)
         let cacheKey = "\(address)|\(pixels)"
-        loadOwners()
-        if let owner, owners[owner]?.contains(address) != true {
-            owners[owner,default:[]].insert(address)
-            do { try saveOwners() }
-            catch { await DiagnosticLog.shared.record("warning",component:"artwork-cache",message:"图片缓存索引写入失败：" + error.localizedDescription) }
-        }
+        let ownerGeneration = generation, ownerRemoval = removals[address]
+        await registerOwner(owner,address:address)
+        try Task.checkCancellation()
+        guard generation == ownerGeneration, removals[address] == ownerRemoval else { throw CancellationError() }
         do { try register(address,retention:retention) }
         catch { await DiagnosticLog.shared.record("warning",component:"artwork-cache",message:"图片缓存升级失败：" + error.localizedDescription) }
         if let image = decoded.image(for:cacheKey) { touch(address); return image }
@@ -262,6 +272,7 @@ actor PosterCache {
         decoded.clear(); addressVersions.removeAll(); removals.removeAll()
         decoding.values.forEach { $0.cancel() }; decoding.removeAll(); lastDiskTouch.removeAll()
         pending.values.forEach { $0.cancel() }; pending.removeAll()
+        ownerWrite?.cancel(); ownerWrite = nil
         owners = [:]; invalidated = [:]; ownersLoaded = true
         if FileManager.default.fileExists(atPath:ownerFile.path) { try FileManager.default.removeItem(at:ownerFile) }
         for path in [directory,preferredDirectory,legacyOwnerFile] {
@@ -323,11 +334,7 @@ private struct CoverBadge: View {
         Text(text).font(.caption.bold()).lineLimit(1)
             .foregroundStyle(ink)
             .padding(.horizontal,8).padding(.vertical,6)
-            .background {
-                RoundedRectangle(cornerRadius:9)
-                    .fill(fill.opacity(0.94))
-                    .glassEffect(.clear.tint(fill.opacity(0.35)),in:.rect(cornerRadius:9))
-            }
+            .background(fill,in:Capsule())
     }
 }
 
@@ -336,13 +343,13 @@ struct BookBadge: View {
     @Environment(\.colorScheme) private var colorScheme
     private var fill: Color {
         if colorScheme == .dark {
-            return isNovel ? Color(red:0.08,green:0.27,blue:0.16) : Color(red:0.32,green:0.16,blue:0.03)
+            return isNovel ? Color(red:0.08,green:0.27,blue:0.16) : Color("BrandWarm")
         }
-        return isNovel ? Color(red:0.66,green:0.88,blue:0.65) : Color(red:1.0,green:0.76,blue:0.36)
+        return isNovel ? Color(red:0.66,green:0.88,blue:0.65) : Color("BrandWarm")
     }
     private var ink: Color {
         if colorScheme == .dark {
-            return isNovel ? Color(red:0.80,green:1.0,blue:0.81) : Color(red:1.0,green:0.88,blue:0.63)
+            return isNovel ? Color(red:0.80,green:1.0,blue:0.81) : Color(red:0.29,green:0.13,blue:0.01)
         }
         return isNovel ? Color(red:0.06,green:0.23,blue:0.10) : Color(red:0.29,green:0.13,blue:0.01)
     }
@@ -408,66 +415,34 @@ struct StatusMenuLabel: View {
 
 // Both badge locations share the same opaque surface so poster artwork cannot
 // shift the status color. Only the shape and spacing vary by location.
-private struct StatusBadgeStyle: ViewModifier {
-    let status: String
-    let cornerRadius: CGFloat
-    @Environment(\.colorScheme) private var scheme
-
-    func body(content: Content) -> some View {
-        let appearance = StatusAppearance(status)
-        let dark = scheme == .dark
-        content
-            .foregroundStyle(appearance.ink(dark:dark))
-            .background(appearance.fill(dark:dark),in:.rect(cornerRadius:cornerRadius))
-            .overlay {
-                RoundedRectangle(cornerRadius:cornerRadius)
-                    .strokeBorder(appearance.ink(dark:dark).opacity(0.18),lineWidth:0.5)
-            }
-    }
-}
-
 struct CoverStatusBadge: View {
     let status: String
     var isBook = false
-    private var label: String {
-        switch status {
-        case "进行中", "观看中", "阅读中": isBook ? "在读" : "在看"
-        case "已完成", "已观看", "已完结": "完成"
-        case "计划中": "计划"
-        case "已暂停": "搁置"
-        case "已放弃": "放弃"
-        case "重温中": "重温"
-        case "已评分": "评分"
-        default: String(status.prefix(2))
-        }
-    }
-    var body: some View {
-        Text(label).font(.caption.bold()).lineLimit(1)
-            .padding(.horizontal,8).padding(.vertical,6)
-            .modifier(StatusBadgeStyle(status:status,cornerRadius:9))
-            .padding(7)
-            .accessibilityLabel(status)
-    }
+    var body: some View { TQStatusPill(status:status,compact:true,isBook:isBook).padding(7) }
 }
 struct Poster: View {
     let work: Work
+    var showsBookBadge = true
     @Environment(\.displayScale) private var displayScale
     @State private var image: UIImage?
     @State private var loadedAddress: String?
-    private var displayedImage: UIImage? {
-        loadedAddress == work.image ? image : nil
-    }
     var body: some View {
         GeometryReader { geometry in
+            let pixels = PosterCache.pixelBucket(Int(max(geometry.size.width,geometry.size.height) * displayScale))
+            let cache = PosterCache.shared.decoded
+            let displayedImage = (loadedAddress == work.image ? image : nil)
+                ?? cache.image(for:"\(work.image)|\(pixels)")
+                ?? cache.image(for:"\(work.image)|\(pixels / 2)")
+                ?? cache.image(for:"\(work.image)|\(pixels * 2)")
             ZStack {
                 Color(.tertiarySystemFill)
                 if let image = displayedImage { Image(uiImage:image).resizable().scaledToFill() }
                 else { Image(systemName:work.kind == .manga ? "book.closed" : "film").font(.largeTitle).foregroundStyle(.tertiary) }
             }.frame(width:geometry.size.width,height:geometry.size.height).clipped()
-            .task(id:"\(work.image)|\(PosterCache.pixelBucket(Int(max(geometry.size.width,geometry.size.height) * displayScale)))") {
+            .task(id:"\(work.image)|\(pixels)") {
                 guard !work.image.isEmpty else { return }
                 do {
-                    let cached = try await PosterCache.shared.image(for:work.image,owner:work.id,retention:.preferred,maxPixelSize:PosterCache.pixelBucket(Int(max(geometry.size.width,geometry.size.height) * displayScale)))
+                    let cached = try await PosterCache.shared.image(for:work.image,owner:work.id,retention:.preferred,maxPixelSize:pixels)
                     try Task.checkCancellation()
                     var transaction = Transaction(); transaction.disablesAnimations = true
                     withTransaction(transaction) { image = cached; loadedAddress = work.image }
@@ -477,9 +452,9 @@ struct Poster: View {
                 }
             }
         }
-        .clipShape(.rect(cornerRadius:14))
-        .overlay { RoundedRectangle(cornerRadius:14).strokeBorder(.white.opacity(0.12),lineWidth:0.5) }
-        .overlay(alignment:.bottomTrailing) { if work.isNovel || work.isComic { BookBadge(isNovel:work.isNovel) } }
+        .clipShape(.rect(cornerRadius:12))
+        .overlay { RoundedRectangle(cornerRadius:12).strokeBorder(.white.opacity(0.12),lineWidth:0.5) }
+        .overlay(alignment:.bottomTrailing) { if showsBookBadge && (work.isNovel || work.isComic) { BookBadge(isNovel:work.isNovel) } }
         .accessibilityHidden(true)
 
     }
@@ -605,8 +580,6 @@ struct ArtworkAmbientBackground: View {
 struct StatusBadge: View {
     let text: String
     var body: some View {
-        Text(text).font(.caption).lineLimit(1)
-            .padding(.horizontal,7).padding(.vertical,3)
-            .modifier(StatusBadgeStyle(status:text,cornerRadius:100))
+        TQStatusPill(status:text)
     }
 }
