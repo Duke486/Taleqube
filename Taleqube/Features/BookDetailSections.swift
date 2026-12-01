@@ -10,6 +10,14 @@ extension Media {
     }
 }
 
+private struct OptionalBrowserTheme: ViewModifier {
+    let theme: ArtworkTheme?
+    @ViewBuilder func body(content: Content) -> some View {
+        if let theme { content.modifier(MediaBrowserTheme(theme:theme)) }
+        else { content }
+    }
+}
+
 struct BookDetailSections: View {
     @Environment(\.browserTheme) private var theme
     let details: BookDetails
@@ -27,21 +35,22 @@ struct BookDetailSections: View {
     var body: some View {
         VStack(alignment:.leading,spacing:24) {
             if let genres = details.genres, !genres.isEmpty {
-                Text(genres.prefix(5).joined(separator:" · ")).font(.subheadline).foregroundStyle(.secondary)
+                Text(genres.prefix(5).joined(separator:" · ")).font(.subheadline).foregroundStyle(theme?.secondary.color ?? .secondary)
             }
             if let characters = details.characters, !characters.edges.isEmpty {
-                HStack {
-                    TQSectionHeader("角色"); Spacer()
-                    Button("全部角色",systemImage:"chevron.right") { peopleSheet = BookPeopleRoute(staff:false) }.font(.subheadline)
+                TQSectionHeader("角色") {
+                    Button("全部角色",systemImage:"chevron.right") { peopleSheet = BookPeopleRoute(staff:false) }
+                        .font(.subheadline)
+                        .matchedTransitionSource(id:"all-characters",in:transition)
                 }
                 ScrollView(.horizontal) {
                     LazyHStack(alignment:.top,spacing:12) {
                         ForEach(characters.edges.prefix(12)) { edge in
                             Button { person = BookPersonRoute(edge:edge,staff:false) } label: {
                                 VStack(alignment:.leading,spacing:6) {
-                                    BookPersonImage(person:edge.node,owner:owner).frame(width:96,height:128).clipShape(.rect(cornerRadius:14))
+                                    BookPersonImage(person:edge.node,owner:owner).frame(width:96,height:128).clipShape(.rect(cornerRadius:TQ.Radius.poster))
                                     Text(edge.node.displayName).font(.subheadline).lineLimit(2)
-                                    Text(edge.roleTitle).font(.caption).foregroundStyle(.secondary)
+                                    Text(edge.roleTitle).font(.caption).foregroundStyle(theme?.secondary.color ?? .secondary)
                                 }.frame(width:96,alignment:.leading)
                             }.buttonStyle(.plain).matchedTransitionSource(id:edge.id,in:transition)
                         }
@@ -49,9 +58,10 @@ struct BookDetailSections: View {
                 }.horizontalShelfScrolling()
             }
             if let staff = details.staff, !staff.edges.isEmpty {
-                HStack {
-                    TQSectionHeader("创作者"); Spacer()
-                    Button("全部创作者",systemImage:"chevron.right") { peopleSheet = BookPeopleRoute(staff:true) }.font(.subheadline)
+                TQSectionHeader("创作者") {
+                    Button("全部创作者",systemImage:"chevron.right") { peopleSheet = BookPeopleRoute(staff:true) }
+                        .font(.subheadline)
+                        .matchedTransitionSource(id:"all-staff",in:transition)
                 }
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:220),alignment:.leading)],alignment:.leading,spacing:16) {
                     ForEach(staff.edges.prefix(4)) { edge in
@@ -71,7 +81,7 @@ struct BookDetailSections: View {
                             Button { related = relation.node.catalogWork } label: {
                                 VStack(alignment:.leading,spacing:6) {
                                     Poster(work:relation.node.catalogWork).frame(width:120,height:180)
-                                    Text(relation.title).font(.caption).foregroundStyle(.secondary)
+                                    Text(relation.title).font(.caption).foregroundStyle(theme?.secondary.color ?? .secondary)
                                     Text(relation.node.title.display).font(.subheadline).lineLimit(2)
                                 }.frame(width:120,alignment:.leading)
                             }.buttonStyle(.plain).matchedTransitionSource(id:relation.node.catalogWork.id,in:transition)
@@ -111,9 +121,13 @@ struct BookDetailSections: View {
         }
         .sheet(item:$peopleSheet) { route in
             BookPeopleView(id:details.id,staff:route.staff,initial:route.staff ? details.staff : details.characters,owner:owner,work:work)
+                .modifier(OptionalBrowserTheme(theme:theme))
+                .navigationTransition(.zoom(sourceID:route.staff ? "all-staff" : "all-characters",in:transition))
         }
         .sheet(item:$person) { route in
-            BookPersonView(route:route,owner:owner,work:work).navigationTransition(.zoom(sourceID:route.edge.id,in:transition))
+            BookPersonView(route:route,owner:owner,work:work)
+                .modifier(OptionalBrowserTheme(theme:theme))
+                .navigationTransition(.zoom(sourceID:route.edge.id,in:transition))
         }
         .sheet(item:$related) { target in
             WorkSheet(work:target).frame(idealWidth:700,idealHeight:1100).presentationSizing(.fitted).presentationDetents([.large]).navigationTransition(.zoom(sourceID:target.id,in:transition))
@@ -134,19 +148,21 @@ private struct BookPersonImage: View {
     }
 }
 private struct BookPersonRow: View {
+    @Environment(\.browserTheme) private var theme
     let edge:BookDetails.PersonEdge; let owner:String
     var body:some View {
         HStack(spacing:12) {
-            BookPersonImage(person:edge.node,owner:owner).frame(width:52,height:64).clipShape(.rect(cornerRadius:10))
+            BookPersonImage(person:edge.node,owner:owner).frame(width:52,height:64).clipShape(.rect(cornerRadius:TQ.Radius.poster))
             VStack(alignment:.leading,spacing:4) {
                 Text(edge.node.displayName).font(.subheadline.weight(.medium))
-                Text(edge.roleTitle).font(.caption).foregroundStyle(.secondary)
+                Text(edge.roleTitle).font(.caption).foregroundStyle(theme?.secondary.color ?? .secondary)
             }
             Spacer(minLength:0)
         }.frame(maxWidth:.infinity,alignment:.leading)
     }
 }
 private struct BookPeopleView: View {
+    @Environment(\.browserTheme) private var theme
     let id:Int; let staff:Bool; let initial:BookDetails.People?; let owner:String; let work:Work
     @Environment(\.dismiss) private var dismiss
     @State private var edges:[BookDetails.PersonEdge] = []
@@ -166,11 +182,21 @@ private struct BookPeopleView: View {
                     }
                 }
                 if let error { TQBanner(kind:.warning,message:error) }
-                if more { Button(loading ? "加载中…" : "加载更多") { Task { await load() } }.buttonStyle(.glass).disabled(loading).frame(maxWidth:.infinity).padding() }
-            }.padding(20).navigationTitle(staff ? "创作者" : "角色").inlineNavigationTitle()
-                .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } } }
+                if more { Button(loading ? "加载中…" : "加载更多") { Task { await load() } }.buttonStyle(.bordered).buttonBorderShape(.capsule).disabled(loading).frame(maxWidth:.infinity).padding() }
+            }.padding(TQ.Spacing.sheetInset).navigationTitle(staff ? "创作者" : "角色").inlineNavigationTitle()
+                .toolbar {
+                    ToolbarItem(placement:.topBarLeading) {
+                        Button { dismiss() } label: { Image(systemName:"xmark") }
+                            .accessibilityLabel("关闭")
+                            .keyboardShortcut(.cancelAction)
+                    }
+                }
         }.onAppear { if edges.isEmpty { edges = initial?.edges ?? []; more = initial?.pageInfo?.hasNextPage == true } }
-            .sheet(item:$selected) { route in BookPersonView(route:route,owner:owner,work:work).navigationTransition(.zoom(sourceID:route.edge.id,in:transition)) }
+            .sheet(item:$selected) { route in
+                BookPersonView(route:route,owner:owner,work:work)
+                    .modifier(OptionalBrowserTheme(theme:theme))
+                    .navigationTransition(.zoom(sourceID:route.edge.id,in:transition))
+            }
             .presentationDetents([.large])
     }
     private func load() async {
@@ -201,7 +227,7 @@ private struct BookPersonView: View {
             ScrollView {
                 VStack(alignment:.leading,spacing:20) {
                     HStack(alignment:.top,spacing:16) {
-                        BookPersonImage(person:edge.node,owner:owner).frame(width:120,height:160).clipShape(.rect(cornerRadius:14))
+                        BookPersonImage(person:edge.node,owner:owner).frame(width:120,height:160).clipShape(.rect(cornerRadius:TQ.Radius.poster))
                         VStack(alignment:.leading,spacing:8) {
                             Text(edge.node.displayName).font(.title2.bold())
                             Text(edge.roleTitle).foregroundStyle(.secondary)
@@ -221,10 +247,16 @@ private struct BookPersonView: View {
                         }
                     }
                     if let error { TQBanner(kind:.warning,message:error) }
-                    if more { Button(loading ? "加载中…" : error == nil ? "加载更多作品" : "重试") { Task { await load() } }.buttonStyle(.glass).disabled(loading).frame(maxWidth:.infinity) }
-                }.padding(20)
+                    if more { Button(loading ? "加载中…" : error == nil ? "加载更多作品" : "重试") { Task { await load() } }.buttonStyle(.bordered).buttonBorderShape(.capsule).disabled(loading).frame(maxWidth:.infinity) }
+                }.padding(TQ.Spacing.sheetInset)
             }.navigationTitle(route.staff ? "创作者资料" : "角色资料").inlineNavigationTitle()
-                .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } } }
+                .toolbar {
+                    ToolbarItem(placement:.topBarLeading) {
+                        Button { dismiss() } label: { Image(systemName:"xmark") }
+                            .accessibilityLabel("关闭")
+                            .keyboardShortcut(.cancelAction)
+                    }
+                }
         }.task {
             do {
                 let people = try await Intelligence.shared.translatedPeople(.init(edges:[route.edge]),work:work)
@@ -277,8 +309,7 @@ struct ScreenCreditsSection: View {
                         }.frame(maxWidth:.infinity,alignment:.topLeading)
                     }
                 }
-                .padding(16)
-                .background(theme?.card.color ?? Color.secondary.opacity(0.08),in:.rect(cornerRadius:16))
+                .tqCard(theme?.card.color ?? Color(.secondarySystemBackground))
             }
             if loading { ProgressView("加载演职员资料…") }
             if let error { TQBanner(kind:.warning,message:error,actionTitle:"重试演职员资料",action:{ revision += 1 }) }
@@ -292,7 +323,9 @@ struct ScreenCreditsSection: View {
             } catch is CancellationError {} catch { self.error = error.localizedDescription }
         }
         .sheet(item:$selected) { person in
-            ScreenPersonView(person:person,work:work).navigationTransition(.zoom(sourceID:"\(selectedCreditGroup)-\(person.id)",in:transition))
+            ScreenPersonView(person:person,work:work)
+                .modifier(OptionalBrowserTheme(theme:theme))
+                .navigationTransition(.zoom(sourceID:"\(selectedCreditGroup)-\(person.id)",in:transition))
         }
     }
     private func people(_ people:[ScreenPerson],cast:Bool) -> some View {
@@ -303,9 +336,15 @@ struct ScreenCreditsSection: View {
                         VStack(alignment:.leading,spacing:6) {
                             CachedArtwork(address:person.image,cacheOwner:work.id)
                                 .frame(width:cast ? 104 : 72,height:cast ? 140 : 96)
-                                .clipShape(.rect(cornerRadius:10))
+                                .clipShape(.rect(cornerRadius:TQ.Radius.poster))
                             Text(person.name).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.tail)
-                            if cast { ScreenRoleCaption(text:person.role) }
+                            if cast && !person.role.isEmpty {
+                                Text(person.role)
+                                    .font(.caption)
+                                    .foregroundStyle(theme?.secondary.color ?? .secondary)
+                                    .lineLimit(2)
+                                    .truncationMode(.tail)
+                            }
                         }.frame(width:cast ? 104 : 72,alignment:.leading)
                     }.buttonStyle(.plain)
                         .matchedTransitionSource(id:"\(cast ? "cast" : "crew")-\(person.id)",in:transition)
@@ -315,42 +354,11 @@ struct ScreenCreditsSection: View {
     }
 }
 
-// Keep the second line half-width without clipping glyphs or the truncation ellipsis.
-private struct ScreenRoleCaption: UIViewRepresentable {
-    let text:String
-    @ScaledMetric(relativeTo:.caption) private var fontSize:CGFloat = 12
-    func makeUIView(context:Context) -> UITextView {
-        let view = UITextView()
-        view.backgroundColor = .clear
-        view.isEditable = false
-        view.isSelectable = false
-        view.isScrollEnabled = false
-        view.isUserInteractionEnabled = false
-        view.textContainerInset = .zero
-        view.textContainer.lineFragmentPadding = 0
-        view.textContainer.maximumNumberOfLines = 2
-        view.textContainer.lineBreakMode = .byTruncatingTail
-        view.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
-        return view
-    }
-    func updateUIView(_ view:UITextView,context:Context) {
-        view.font = .systemFont(ofSize:fontSize)
-        view.textColor = .secondaryLabel
-        view.text = text
-        view.accessibilityLabel = text
-    }
-    func sizeThatFits(_ proposal:ProposedViewSize,uiView:UITextView,context:Context) -> CGSize? {
-        let width = proposal.width ?? 104
-        let lineHeight = uiView.font?.lineHeight ?? 15
-        uiView.textContainer.size = CGSize(width:width,height:ceil(lineHeight * 2))
-        uiView.textContainer.exclusionPaths = [UIBezierPath(rect:CGRect(x:width / 2,y:lineHeight,width:width / 2,height:lineHeight))]
-        return CGSize(width:width,height:ceil(lineHeight * 2))
-    }
-}
 private struct ScreenPersonView: View {
     let person:ScreenPerson
     let work:Work
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.browserTheme) private var theme
     @State private var biography = ScreenBiography(text:"",works:[])
     @State private var error:String?
     @State private var loading = false
@@ -362,12 +370,12 @@ private struct ScreenPersonView: View {
             ScrollView {
                 VStack(alignment:.leading,spacing:20) {
                     HStack(alignment:.top,spacing:16) {
-                        CachedArtwork(address:person.image,cacheOwner:work.id).frame(width:120,height:160).clipShape(.rect(cornerRadius:12))
-                        VStack(alignment:.leading,spacing:8) { Text(person.name).font(.title2.bold()); Text(person.role).foregroundStyle(.secondary) }
+                        CachedArtwork(address:person.image,cacheOwner:work.id).frame(width:120,height:160).clipShape(.rect(cornerRadius:TQ.Radius.poster))
+                        VStack(alignment:.leading,spacing:8) { Text(person.name).font(.title2.bold()); Text(person.role).foregroundStyle(theme?.secondary.color ?? .secondary) }
                     }
-                    if !biography.text.isEmpty { Text("人物简介").font(.headline); Text(biography.text).textSelection(.enabled) }
+                    if !biography.text.isEmpty { TQSectionHeader("人物简介"); Text(MediaLanguage.plainText(biography.text)).textSelection(.enabled) }
                     if !biography.works.isEmpty {
-                        Text("参与作品").font(.headline)
+                        TQSectionHeader("参与作品")
                         LazyVGrid(columns:[GridItem(.adaptive(minimum:120),alignment:.top)],alignment:.leading,spacing:16) {
                             ForEach(biography.works) { item in
                                 Button { selected = item } label: {
@@ -378,9 +386,15 @@ private struct ScreenPersonView: View {
                     }
                     if loading { ProgressView() }
                     if let error { TQBanner(kind:.warning,message:error,actionTitle:"重试",action:{ revision += 1 }) }
-                }.padding(20)
+                }.padding(TQ.Spacing.sheetInset)
             }.navigationTitle("演职员资料").inlineNavigationTitle()
-                .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } } }
+                .toolbar {
+                    ToolbarItem(placement:.topBarLeading) {
+                        Button { dismiss() } label: { Image(systemName:"xmark") }
+                            .accessibilityLabel("关闭")
+                            .keyboardShortcut(.cancelAction)
+                    }
+                }
         }.presentationDetents([.large])
             .task(id:revision) {
                 loading = true; error = nil; defer { loading = false }

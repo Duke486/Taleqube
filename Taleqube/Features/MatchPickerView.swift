@@ -43,7 +43,8 @@ struct MatchPickerView: View {
         Button(allowsMultiple ? "添加 \(selections.count) 个条目" : "确认关联") {
             if allowsMultiple { confirm(selections.values.sorted { $0.id < $1.id }) }
             else if let chosen { confirm([chosen]) }
-        }.buttonStyle(.glassProminent).disabled(confirming || (allowsMultiple ? selections.isEmpty : chosen == nil))
+        }
+        .disabled(confirming || (allowsMultiple ? selections.isEmpty : chosen == nil))
     }
     var body: some View {
         NavigationStack {
@@ -125,7 +126,7 @@ struct MatchPickerView: View {
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() }.disabled(confirming) }
                 ToolbarItem(placement:.confirmationAction) {
-                    if !allowsMultiple { confirmButton }
+                    if !allowsMultiple { confirmButton.buttonStyle(.glassProminent) }
                 }
             }
             .safeAreaBar(edge:.bottom) { if allowsMultiple {
@@ -134,12 +135,12 @@ struct MatchPickerView: View {
                         ScrollView(.horizontal) { HStack {
                             ForEach(selections.values.sorted { $0.id < $1.id }) { value in
                                 Button { selections[value.id] = nil } label: {
-                                    Label(value.title,systemImage:"xmark").lineLimit(1).padding(8).frame(minHeight:44)
+                                    Label(value.title,systemImage:"xmark").lineLimit(1).padding(.horizontal,8).frame(minHeight:40)
                                 }.accessibilityLabel("取消选择 " + value.title)
                             }
                         } }.horizontalShelfScrolling()
                     }
-                    confirmButton
+                    confirmButton.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
                 }
             } }
             .task(id:revision) {

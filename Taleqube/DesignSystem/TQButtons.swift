@@ -2,36 +2,49 @@ import SwiftUI
 
 struct PressableCardStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var scheme
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
-            .shadow(color: .black.opacity(scheme == .dark ? 0.4 : 0.18),
-                    radius: configuration.isPressed ? 5 : 10, y: 6)
-            .animation(reduceMotion ? nil : .snappy, value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: configuration.isPressed)
     }
 }
 
-struct TQIconButton: View {
-    let systemImage: String
-    let label: String
-    var role: TQGlassRole = .control
-    let action: () -> Void
+private struct ArtworkSecondaryButtonStyle: ButtonStyle {
+    let theme: ArtworkTheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: systemImage).font(.body.weight(.medium)).frame(width: 44, height: 44)
-                .tqGlass(role, in: Circle())
-        }.buttonStyle(.plain).accessibilityLabel(label)
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(theme.primary.color)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 44)
+            .background(theme.raised.color, in: Capsule())
+            .overlay { Capsule().strokeBorder(theme.secondary.color.opacity(0.22), lineWidth: 0.5) }
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: configuration.isPressed)
     }
 }
 
 extension View {
-    /// Pair the artwork-derived fill with the ink that contrasts against it.
+    /// Pair the artwork-derived fill with the ink that contrasts against it (for floating chrome bars).
     func artworkPrimaryButton(_ theme: ArtworkTheme) -> some View {
         self.buttonStyle(.glassProminent)
             .tint(theme.accent.color)
             .foregroundStyle(theme.accent.luminance > 0.179 ? Color.black : Color.white)
+    }
+
+    /// Solid accent capsule button for scrolling content inside artwork-themed sheets.
+    func artworkContentPrimaryButton(_ theme: ArtworkTheme) -> some View {
+        self.buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .tint(theme.accent.color)
+            .foregroundStyle(theme.accent.luminance > 0.179 ? Color.black : Color.white)
+    }
+
+    /// Soft raised surface capsule button for secondary actions inside artwork-themed content.
+    func artworkContentSecondaryButton(_ theme: ArtworkTheme) -> some View {
+        self.buttonStyle(ArtworkSecondaryButtonStyle(theme: theme))
     }
 }

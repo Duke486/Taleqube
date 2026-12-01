@@ -2,12 +2,15 @@ import SwiftUI
 import UIKit
 
 struct WorkSheet: View {
+    private enum LibraryRemovalPrompt: Identifiable {
+        case choose, local, everywhere
+        var id: Self { self }
+    }
     let work: Work
     var embedded = false
     var fromRecent = false
     var initialSection = "详情"
     var observesAssociationUpdates = false
-    @State private var headerHeight: CGFloat = 112
     @State private var topSafeArea: CGFloat = 0
     @Environment(TrackingStore.self) private var tracker
     @Environment(\.dismiss) private var dismiss
@@ -44,7 +47,6 @@ struct WorkSheet: View {
     @State private var editingTitle = false
     @State private var dirty = false
     @State private var savedFeedback = 0
-    @Namespace private var headerGlass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var savedRecord: TrackingRecord?
     @State private var closing = false
@@ -77,6 +79,8 @@ struct WorkSheet: View {
     @AppStorage(UIDevice.current.userInterfaceIdiom == .phone ? "shelf.phoneStillWidth" : "shelf.stillWidth")
     private var stillWidth: Double = UIDevice.current.userInterfaceIdiom == .phone ? 190 : 220
     @GestureState private var stillPinch: CGFloat = 1
+    @State private var stillPinching = false
+    @State private var suppressStillTapUntil = Date.distantPast
     @State private var stillViewport: CGFloat = 0
     private var stillCardWidth: CGFloat {
         let desired = min(440,max(120,stillWidth * stillPinch))
@@ -88,7 +92,7 @@ struct WorkSheet: View {
     @State private var importing = false
     @State private var closeAfterAdmission = false
     @State private var overallScoreText = ""
-    @State private var removingFromLibrary = false
+    @State private var removalPrompt: LibraryRemovalPrompt?
     @State private var bookDetails: BookDetails?
     @State private var bookError: String?
     @State private var bookLoading = false
@@ -154,7 +158,7 @@ struct WorkSheet: View {
     }
     private var gallery: [GalleryImage] { artwork.images }
     var body: some View {
-        Group { if embedded { detail } else { NavigationStack { detail.toolbar(.hidden,for:.navigationBar) } } }
+        Group { if embedded { detail } else { NavigationStack { detail } } }
             // Lock only the presenting content, before attaching the modal views.
             .allowsHitTesting(selectedEpisode == nil && gallerySelection == nil)
             .accessibilityHidden(selectedEpisode != nil || gallerySelection != nil)
@@ -246,7 +250,13 @@ struct WorkSheet: View {
                             } label: { Text("使用此 TMDB 作品").frame(maxWidth:.infinity,minHeight:50) }
                                 .artworkPrimaryButton(theme).padding(.horizontal,16).disabled(busy)
                         }
-                        .toolbar { ToolbarItem(placement:.cancellationAction) { Button("取消") { tmdbCandidate = nil } } }
+                        .toolbar {
+                            ToolbarItem(placement:.topBarLeading) {
+                                Button { tmdbCandidate = nil } label: { Image(systemName:"xmark") }
+                                    .accessibilityLabel("关闭")
+                                    .keyboardShortcut(.cancelAction)
+                            }
+                        }
                 }.presentationDetents([.medium,.large])
             }
             .confirmationDialog("删除此匹配？",isPresented:Binding(get:{ pendingAssociationRemoval != nil },set:{ if !$0 { pendingAssociationRemoval = nil } }),titleVisibility:.visible) {
@@ -257,12 +267,21 @@ struct WorkSheet: View {
             } message: {
                 Text(pendingAssociationRemoval?.title ?? "")
             }
-            .confirmationDialog("是否将此作品移出资料库？",isPresented:$removingFromLibrary,titleVisibility:.visible) {
-                Button("本地移除",role:.destructive) { removeFromLibrary(everywhere:false) }
-                Button("全平台移除",role:.destructive) { removeFromLibrary(everywhere:true) }
-                Button("取消",role:.cancel) { }
-            } message: {
-                Text("本地移除保留平台记录；全平台移除会清除已关联平台的评分、状态和进度（跳过 Bangumi）。移除本地记录会同时丢弃本作未保存的修改。" + (matchingActive ? "确认移除将停止正在进行的匹配。" : ""))
+            .confirmationDialog(
+                removalDialogTitle,
+                isPresented:Binding(get:{ removalPrompt != nil },set:{ if !$0 { removalPrompt = nil } }),
+                titleVisibility:.visible,
+                presenting:removalPrompt
+            ) { prompt in
+                if prompt == .choose || prompt == .local {
+                    Button("本地移除",role:.destructive) { removalPrompt = nil; removeFromLibrary(everywhere:false) }
+                }
+                if prompt == .choose || prompt == .everywhere {
+                    Button("全平台移除",role:.destructive) { removalPrompt = nil; removeFromLibrary(everywhere:true) }
+                }
+                Button("取消",role:.cancel) { removalPrompt = nil }
+            } message: { prompt in
+                Text(removalDialogMessage(prompt))
             }
             .confirmationDialog("清除本作缓存并重新获取？",isPresented:$clearingCache,titleVisibility:.visible) {
                 Button("清除并重新获取",role:.destructive) { Task { await clearCache() } }
@@ -298,83 +317,97 @@ struct WorkSheet: View {
             .presentationBackground(theme.canvas.color)
 
     }
+    private var removalDialogTitle: String {
+        switch removalPrompt {
+        case .local: "仅从本地资料库移除？"
+        case .everywhere: "从本地与全部已关联平台移除？"
+        case .choose, nil: "是否将此作品移出资料库？"
+        }
+    }
+    private func removalDialogMessage(_ prompt: LibraryRemovalPrompt) -> String {
+        let suffix = "移除本地记录会同时丢弃本作未保存的修改。" + (matchingActive ? "确认移除将停止正在进行的匹配。" : "")
+        switch prompt {
+        case .local: return "仅移除本机资料库记录，各平台上的收藏与评分保持原状。" + suffix
+        case .everywhere: return "将清除已关联平台的评分、状态和进度（跳过 Bangumi），并移出本地资料库。" + suffix
+        case .choose: return "本地移除保留平台记录；全平台移除会清除已关联平台的评分、状态和进度（跳过 Bangumi）。" + suffix
+        }
+    }
+    private var failedDeliveries: [Delivery] {
+        tracker.backup.deliveries.filter { $0.record.id == record?.id && $0.isError }
+    }
     private var detail: some View {
         detailContent
             .sensoryFeedback(.success,trigger:savedFeedback)
             .sensoryFeedback(.selection,trigger:unit?.status ?? record?.status)
-            .shelfTopBar {
-                detailHeader.onGeometryChange(for:CGFloat.self,of:{ $0.size.height },action:{ headerHeight = $0 })
+            .inlineNavigationTitle()
+            .toolbarBackgroundVisibility(.hidden,for:.navigationBar)
+            .toolbar {
+                ToolbarItem(placement:.topBarLeading) {
+                    Button { requestClose() } label: {
+                        Image(systemName:"xmark")
+                    }
+                    .accessibilityLabel("关闭详情")
+                    .keyboardShortcut(.cancelAction)
+                }
+                ToolbarItem(placement:.principal) {
+                    ShelfTabs(values:["详情","平台关联"],selection:$section,title:{ $0 })
+                        .frame(width:188)
+                }
+                ToolbarItemGroup(placement:.topBarTrailing) {
+                    if busy && !dirty {
+                        ProgressView().controlSize(.small)
+                    }
+                    if dirty {
+                        Button { saveProgress() } label: {
+                            if busy { ProgressView().controlSize(.small) } else { Text("保存") }
+                        }
+                        .artworkPrimaryButton(theme)
+                        .disabled(busy || !scoreIsValid || !overallScoreIsValid || !scopeIsValid)
+                        .keyboardShortcut(.return,modifiers:.command)
+                    }
+                    Menu {
+                        Section {
+                            Button("重新同步",systemImage:"arrow.triangle.2.circlepath") {
+                                Task { await tracker.synchronizeSaved(record?.work ?? work,force:true) }
+                            }.disabled(record?.hasSubmittedTracking != true)
+                        }
+                        if tracker.isInLibrary(record?.work ?? work) {
+                            Section {
+                                Button("移出资料库…",systemImage:"minus.circle",role:.destructive) { removalPrompt = .choose }
+                            }
+                        }
+                        if needsSourceRefresh {
+                            Section {
+                                Button("重新获取来源资料",systemImage:"arrow.clockwise") { startTMDB(refreshSource:true) }
+                            }
+                        }
+                        Section {
+                            Button("清除本作缓存…",systemImage:"trash",role:.destructive) { clearingCache = true }
+                        }
+                    } label: {
+                        Image(systemName:"ellipsis")
+                    }
+                    .accessibilityLabel("作品操作")
+                }
             }
             .onGeometryChange(for:CGFloat.self,of:{ $0.safeAreaInsets.top },action:{ topSafeArea = $0 })
             .background { ArtworkThemeBackground(theme:theme) }
     }
-    private func headerIcon(_ symbol: String) -> some View {
-        Image(systemName:symbol)
-            .font(.system(size:16,weight:.semibold))
-            .foregroundStyle(.primary)
-            .frame(width:34,height:34)
-            .tqGlass(in:Circle())
-            .frame(width:44,height:44)
-            .contentShape(.rect)
-    }
-    private var detailHeader: some View {
-        VStack(spacing:0) {
-            GlassEffectContainer(spacing:8) { HStack(spacing:8) {
-                Button {
-                    requestClose()
-                } label: { headerIcon("xmark") }
-                    .buttonStyle(.plain).accessibilityLabel("关闭详情")
-                    .keyboardShortcut(.cancelAction)
-                Spacer(minLength:0)
-                ShelfTabs(values:["详情","平台关联"],selection:$section,title:{ $0 })
-                    .frame(maxWidth:210)
-                    .tqGlass(interactive:false)
-                Spacer(minLength:0)
-                if busy && !dirty {
-                    ProgressView().controlSize(.small).frame(width:32,height:32).tqGlass(in:Circle())
+    @ViewBuilder private var statusBanners: some View {
+        let failed = failedDeliveries
+        if operationError != nil || !failed.isEmpty {
+            VStack(spacing:8) {
+                if let error = operationError {
+                    TQBanner(kind:.error,message:error)
+                        .frame(maxWidth:.infinity,alignment:.leading)
                 }
-                if dirty {
-                    Button { saveProgress() } label: {
-                        if busy { ProgressView().controlSize(.small) } else { Text("保存") }
-                    }.artworkPrimaryButton(theme).glassEffectID("save",in:headerGlass)
-                        .disabled(busy || !scoreIsValid || !overallScoreIsValid || !scopeIsValid)
-                        .keyboardShortcut(.return,modifiers:.command)
+                if !failed.isEmpty {
+                    TQBanner(kind:.warning,message:"已保存，\(Set(failed.map { $0.target.source }).count) 个平台同步失败",actionTitle:"重试",action:{
+                        Task { await tracker.retry(recordID:record?.id,deliveryIDs:Set(failed.map(\.id))) }
+                    })
                 }
-                Menu {
-                    Section {
-                        Button("重新同步",systemImage:"arrow.triangle.2.circlepath") {
-                            Task { await tracker.synchronizeSaved(record?.work ?? work,force:true) }
-                        }.disabled(record?.hasSubmittedTracking != true)
-                    }
-                    if tracker.isInLibrary(record?.work ?? work) {
-                        Section {
-                            Button("移出资料库…",systemImage:"minus.circle",role:.destructive) { removingFromLibrary = true }
-                        }
-                    }
-                    if needsSourceRefresh {
-                        Section {
-                            Button("重新获取来源资料",systemImage:"arrow.clockwise") { startTMDB(refreshSource:true) }
-                        }
-                    }
-                    Section {
-                        Button("清除本作缓存…",systemImage:"trash",role:.destructive) { clearingCache = true }
-                    }
-                } label: {
-                    headerIcon("ellipsis")
-                }.buttonStyle(.plain).glassEffectID("more",in:headerGlass).accessibilityLabel("作品操作")
-
-            } }.animation(reduceMotion ? nil : .smooth,value:dirty).padding(.horizontal,ShelfLayout.pageInset).padding(.vertical,6).frame(minHeight:56)
-            if let error = operationError {
-                TQBanner(kind:.error,message:error)
-                    .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,20).padding(.vertical,8)
             }
-            let failed = tracker.backup.deliveries.filter { $0.record.id == record?.id && $0.isError }
-            if !failed.isEmpty {
-                TQBanner(kind:.warning,message:"已保存，\(Set(failed.map { $0.target.source }).count) 个平台同步失败",actionTitle:"重试",action:{
-                    Task { await tracker.retry(recordID:record?.id,deliveryIDs:Set(failed.map(\.id))) }
-                }).padding(.horizontal,20)
-
-            }
+            .transition(.opacity.combined(with:.move(edge:.top)))
         }
     }
     private var detailContent: some View {
@@ -382,37 +415,52 @@ struct WorkSheet: View {
             if record == nil { ProgressView().frame(maxWidth:.infinity,maxHeight:.infinity) }
             else {
                 ZStack {
-                associations.opacity(section == "平台关联" ? 1 : 0)
-                    .allowsHitTesting(section == "平台关联")
-                    .accessibilityHidden(section != "平台关联")
-                ScrollView {
-                    VStack(alignment:.leading,spacing:28) {
-                        heroSection
-                        ratingSection
-                        synopsis
-                        if !artwork.images.isEmpty { stills }
-                        if isTV && !units.isEmpty { seasonPicker }
-                        supplementarySection
-                    }.padding(20)
-                }.scrollDismissesKeyboard(.interactively)
-                    .scrollClipDisabled()
+                    associations
+                        .opacity(section == "平台关联" ? 1 : 0)
+                        .offset(x:section == "平台关联" ? 0 : (reduceMotion ? 0 : 18))
+                        .allowsHitTesting(section == "平台关联")
+                        .accessibilityHidden(section != "平台关联")
+                    ScrollView {
+                        VStack(alignment:.leading,spacing:24) {
+                            MediaHero(work:displayed,backdrop:artwork.images.first?.url ?? "",showsRating:false,immersive:true,
+                                      topBleed:topSafeArea,theme:theme,
+                                      editTitle:{ withAnimation(reduceMotion ? nil : .snappy(duration:0.25)) { editingTitle.toggle() } },
+                                      findTitle:{ lookupTitle() },titleBusy:busy)
+                                .id(cacheRevision)
+                            VStack(alignment:.leading,spacing:28) {
+                                heroMetaSection
+                                ratingSection
+                                synopsis
+                                if !artwork.images.isEmpty { stills }
+                                if isTV && !units.isEmpty { seasonPicker }
+                                supplementarySection
+                            }
+                            .padding(.horizontal,TQ.Spacing.sheetInset)
+                            .padding(.bottom,TQ.Spacing.xl)
+                        }
+                    }
+                    .ignoresSafeArea(edges:.top)
+                    .scrollEdgeEffectHidden(true,for:.top)
+                    .scrollDismissesKeyboard(.interactively)
                     .opacity(section == "详情" ? 1 : 0)
+                    .offset(x:section == "详情" ? 0 : (reduceMotion ? 0 : -18))
                     .allowsHitTesting(section == "详情")
                     .accessibilityHidden(section != "详情")
                 }
+                .animation(reduceMotion ? nil : .snappy(duration:0.28),value:section)
             }
         }
     }
     // Keep type-erased section boundaries: expanding the combined detail view
     // previously crashed during Swift runtime generic metadata resolution on iPad.
-    private var heroSection: AnyView {
+    private var heroMetaSection: AnyView {
         AnyView(
             VStack(alignment:.leading,spacing:16) {
-                MediaHero(work:displayed,backdrop:artwork.images.first?.url ?? "",showsRating:false,immersive:true,
-                          topBleed:headerHeight + topSafeArea,theme:theme,
-                          editTitle:{ editingTitle.toggle() },findTitle:{ lookupTitle() },titleBusy:busy)
-                    .padding(.horizontal,-20).padding(.top,-20).id(cacheRevision)
-                if editingTitle { titleEditor }
+                statusBanners
+                if editingTitle {
+                    titleEditor
+                        .transition(.opacity.combined(with:.move(edge:.top)))
+                }
                 if work.kind != .manga { tmdbIdentity }
                 if let bookDetails {
                     let authors = (bookDetails.staff?.edges ?? []).prefix(2).map { "\($0.node.displayName) · \($0.roleTitle)" }.joined(separator:" / ")
@@ -430,19 +478,36 @@ struct WorkSheet: View {
         return HStack(spacing:12) {
             if inLibrary {
                 Menu {
-                    Button("本地移除",role:.destructive) { removingFromLibrary = true }
-                    Button("全平台移除",role:.destructive) { removingFromLibrary = true }
+                    Button("本地移除",role:.destructive) { removalPrompt = .local }
+                    Button("全平台移除",role:.destructive) { removalPrompt = .everywhere }
                 } label: {
-                    Label("已在资料库",systemImage:"checkmark.circle.fill").frame(maxWidth:buttonWidth,minHeight:44)
-                }.buttonStyle(.glass).disabled(busy)
+                    HStack(spacing:6) {
+                        Label("已在资料库",systemImage:"checkmark.circle.fill")
+                        Image(systemName:"chevron.down").font(.caption2)
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(theme.primary.color)
+                    .padding(.horizontal,16)
+                    .frame(maxWidth:buttonWidth,minHeight:44)
+                    .background(theme.raised.color,in:Capsule())
+                    .overlay { Capsule().strokeBorder(theme.secondary.color.opacity(0.22),lineWidth:0.5) }
+                }.buttonStyle(.plain).disabled(busy)
             } else {
                 Button { saveProgress() } label: {
-                    Label("添加到资料库",systemImage:"plus").frame(maxWidth:buttonWidth,minHeight:44)
-                }.artworkPrimaryButton(theme).disabled(busy || !scoreIsValid || !overallScoreIsValid || !scopeIsValid)
+                    Label("添加到资料库",systemImage:"plus")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal,8)
+                        .frame(maxWidth:buttonWidth,minHeight:36)
+                }.artworkContentPrimaryButton(theme).disabled(busy || !scoreIsValid || !overallScoreIsValid || !scopeIsValid)
             }
             if infuseEnabled {
-                let play = Button { openInfuse() } label: { Label("Infuse 观看",systemImage:"play.fill").frame(maxWidth:buttonWidth,minHeight:44) }
-                if inLibrary { play.artworkPrimaryButton(theme) } else { play.buttonStyle(.glass) }
+                let play = Button { openInfuse() } label: {
+                    Label("Infuse 观看",systemImage:"play.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal,inLibrary ? 8 : 0)
+                        .frame(maxWidth:buttonWidth,minHeight:inLibrary ? 36 : 44)
+                }
+                if inLibrary { play.artworkContentPrimaryButton(theme) } else { play.artworkContentSecondaryButton(theme) }
             }
         }
     }
@@ -488,7 +553,7 @@ struct WorkSheet: View {
                 }
             } else {
                 TQBanner(kind:.info,message:"尚未关联 TMDB，关联后可读取季资料与剧照")
-                AdaptiveControls { tmdbMatchActions }.buttonStyle(.glass)
+                AdaptiveControls { tmdbMatchActions }.artworkContentSecondaryButton(theme)
             }
         }.font(.footnote).foregroundStyle(theme.secondary.color)
     }
@@ -591,8 +656,8 @@ struct WorkSheet: View {
         }
     }
     private var titleSave: some View {
-        Button("保存名称") { Task { if await saveTitle(), titleText == displayed.title { editingTitle = false } } }
-            .font(.subheadline).buttonStyle(.glass).tint(theme.accent.color)
+        Button("保存名称") { Task { if await saveTitle(), titleText == displayed.title { withAnimation(reduceMotion ? nil : .snappy(duration:0.25)) { editingTitle = false } } } }
+            .font(.subheadline.weight(.semibold)).artworkContentPrimaryButton(theme)
             .disabled(busy || titleText == displayed.title || titleText.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || titleText.count > 120)
     }
     private var overallRating: some View {
@@ -628,11 +693,10 @@ struct WorkSheet: View {
     }
     private var synopsis: some View {
         VStack(alignment:.leading,spacing:10) {
-            HStack {
-                TQSectionHeader("简介")
-                Spacer()
-                if tracker.overviewTranslation(record?.work ?? work) != nil { Picker("简介语言",selection:$original) { Text("译文").tag(false); Text("原文").tag(true) }.pickerStyle(.segmented).frame(width:120) }
-                else if !MediaLanguage.isChinese(displayed.overview), !displayed.overview.isEmpty {
+            TQSectionHeader("简介") {
+                if tracker.overviewTranslation(record?.work ?? work) != nil {
+                    Picker("简介语言",selection:$original) { Text("译文").tag(false); Text("原文").tag(true) }.pickerStyle(.segmented).frame(width:120)
+                } else if !MediaLanguage.isChinese(displayed.overview), !displayed.overview.isEmpty {
                     Button("翻译") { Task { busy = true; defer { busy = false }; do { try await tracker.translateDescription(record?.work ?? work) } catch { operationError = error.localizedDescription } } }.frame(minWidth:44,minHeight:44).disabled(busy)
                 }
             }
@@ -675,7 +739,9 @@ struct WorkSheet: View {
                         if infuseEnabled {
                             Button { openInfuse(season:value.season) } label: {
                                 Image(systemName:"play.fill").font(.system(size:13,weight:.semibold))
-                                    .frame(width:32,height:32).tqGlass(.control,in:Circle())
+                                    .frame(width:32,height:32)
+                                    .background(theme.raised.color,in:Circle())
+                                    .overlay { Circle().strokeBorder(theme.accent.color.opacity(0.28),lineWidth:0.5) }
                                     .frame(width:44,height:44).contentShape(.rect)
                             }.buttonStyle(.plain).foregroundStyle(theme.accent.color)
                                 .accessibilityLabel("在 Infuse 中打开" + value.title)
@@ -748,7 +814,7 @@ struct WorkSheet: View {
                 }),range:0...(unit?.total ?? 100000),unit:"集",total:unit?.total)
                 if let total = unit?.total {
                     Button("本季看完",systemImage:"checkmark") { updateUnit { $0.markThrough(total) } }
-                        .font(.subheadline).buttonStyle(.glass).frame(maxWidth:.infinity,alignment:.trailing)
+                        .font(.subheadline.weight(.medium)).artworkContentSecondaryButton(theme).frame(maxWidth:.infinity,alignment:.trailing)
                 }
             } else if work.kind == .manga {
                 Divider()
@@ -773,34 +839,68 @@ struct WorkSheet: View {
         VStack(alignment:.leading,spacing:12) {
             TQSectionHeader("剧照",detail:"\(artwork.images.count) 张")
             ScrollView(.horizontal) { LazyHStack(spacing:12) { ForEach(artwork.images) { image in
-                Button { gallerySelection = image } label: { CachedArtwork(address:image.url,cacheOwner:artworkSource.id).frame(width:stillCardWidth,height:stillCardWidth * 9 / 16).clipShape(.rect(cornerRadius:14)) }.buttonStyle(.plain)
+                Button {
+                    guard !stillPinching, stillPinch == 1, Date() >= suppressStillTapUntil else { return }
+                    gallerySelection = image
+                } label: { CachedArtwork(address:image.url,cacheOwner:artworkSource.id).frame(width:stillCardWidth,height:stillCardWidth * 9 / 16).clipShape(.rect(cornerRadius:TQ.Radius.still)) }.buttonStyle(.plain)
                     .id(image.id)
                     .matchedTransitionSource(id:image.id,in:browserTransition)
-            } }.scrollTargetLayout() }
+            } }.scrollTargetLayout().singleFingerScrollPan() }
+                .scrollDisabled(stillPinching)
                 .onGeometryChange(for:CGFloat.self,of:{ $0.size.width }) { stillViewport = $0 }
-                .simultaneousGesture(MagnifyGesture().updating($stillPinch) { value,state,_ in state = value.magnification }
-                    .onEnded { stillWidth = min(440,max(120,stillWidth * $0.magnification)) })
+                .highPriorityGesture(MagnifyGesture()
+                    .updating($stillPinch) { value,state,transaction in
+                        transaction.disablesAnimations = true
+                        state = value.magnification
+                    }
+                    .onChanged { _ in
+                        if !stillPinching { stillPinching = true }
+                        suppressStillTapUntil = Date().addingTimeInterval(0.45)
+                    }
+                    .onEnded { value in
+                        stillPinching = false
+                        suppressStillTapUntil = Date().addingTimeInterval(0.35)
+                        withAnimation(reduceMotion ? nil : .snappy(duration:0.22)) {
+                            stillWidth = min(440,max(120,stillWidth * value.magnification))
+                        }
+                    })
+                .onChange(of:stillPinch == 1) { _,ended in
+                    if ended && stillPinching {
+                        stillPinching = false
+                        suppressStillTapUntil = Date().addingTimeInterval(0.35)
+                    }
+                }
                 .horizontalShelfScrolling()
         }
     }
     private var associations: some View {
         ScrollView {
             LazyVStack(alignment:.leading,spacing:24) {
-                VStack(alignment:.leading,spacing:10) {
+                statusBanners
+                VStack(alignment:.leading,spacing:12) {
+                    HStack {
+                        Text("跨平台关联").font(.headline)
+                        Spacer()
+                        Button { showingAssociationHelp = true } label: {
+                            Image(systemName:"info.circle").foregroundStyle(theme.secondary.color).frame(width:44,height:44)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("关联说明")
+                        .popover(isPresented:$showingAssociationHelp) {
+                            Text("关联自动保存。AI 按 TMDB 季匹配；重新匹配会刷新资料并整体替换现有关联，保留评分与观看记录。无条目平台禁用同步并跳过整体匹配，可在该平台下匹配。")
+                                .font(.caption).foregroundStyle(theme.secondary.color).padding().frame(idealWidth:280).presentationCompactAdaptation(.popover)
+                        }
+                    }
                     AdaptiveControls {
-                        Button("自动匹配所有平台") { matchingTask = Task { await findAssociations() } }.artworkPrimaryButton(theme).disabled(busy)
-                        Button("重新匹配") { matchingTask = Task { await findAssociations(replace:true) } }.buttonStyle(.glass).disabled(busy)
-                        if busy { Button("取消") { cancelAssociationMatching() } }
+                        Button("自动匹配所有平台") { matchingTask = Task { await findAssociations() } }
+                            .font(.subheadline.weight(.semibold)).artworkContentPrimaryButton(theme).disabled(busy)
+                        Button("重新匹配") { matchingTask = Task { await findAssociations(replace:true) } }
+                            .font(.subheadline.weight(.medium)).artworkContentSecondaryButton(theme).disabled(busy)
+                        if busy { Button("取消") { cancelAssociationMatching() }.font(.subheadline).frame(minHeight:44) }
                     }
                     if busy { ProgressView("正在匹配…") }
                     if let associationNotice { Text(associationNotice).font(.caption).foregroundStyle(theme.secondary.color) }
-                    Button { showingAssociationHelp = true } label: {
-                        Image(systemName:"info.circle").frame(width:44,height:44)
-                    }.accessibilityLabel("关联说明").popover(isPresented:$showingAssociationHelp) {
-                    Text("关联自动保存。AI 按 TMDB 季匹配；重新匹配会刷新资料并整体替换现有关联，保留评分与观看记录。无条目平台禁用同步并跳过整体匹配，可在该平台下匹配。")
-                        .font(.caption).foregroundStyle(theme.secondary.color).padding().frame(idealWidth:280).presentationCompactAdaptation(.popover)
-                    }
-                }
+                }.tqCard(theme.card.color)
                 ForEach(platforms) { platform in
                     Section {
                         if record?.hasNoEntry(platform) == true {
@@ -825,43 +925,53 @@ struct WorkSheet: View {
                             Text(note).font(.caption).foregroundStyle(theme.secondary.color)
                         }
                     } header: {
-                        VStack(alignment:.leading,spacing:12) {
+                        let hasEntry = record?.links[platform.rawValue] != nil || record?.platformLinks?.contains(where:{ $0.target.source == platform }) == true
+                        let headerActions = HStack(spacing:4) {
+                            if !hasEntry || ![Catalog.tmdb,.trakt].contains(platform) {
+                                Button { editingAssociationID = nil; matchingPlatform = platform } label: {
+                                    Label("添加条目",systemImage:"plus").labelStyle(.iconOnly).frame(width:38,height:38).contentShape(.rect)
+                                }.matchedTransitionSource(id:"match:\(platform.rawValue)",in:browserTransition).disabled(busy)
+                            }
+                            if hasEntry {
+                                Button("重新匹配") { matchingTask = Task { await findAssociations(replace:true,only:platform) } }
+                                    .padding(.horizontal,8).frame(minHeight:38).disabled(busy)
+                            } else {
+                                Button("匹配") { matchingTask = Task { await findAssociations(only:platform) } }
+                                    .padding(.horizontal,8).frame(minHeight:38).disabled(busy)
+                                if record?.hasNoEntry(platform) != true {
+                                    Menu { Button("设为无条目",role:.destructive) {
+                                        Task {
+                                            guard !busy else { return }
+                                            let previous = record
+                                            record?.setNoEntry(platform)
+                                            if !(await persistAssociations()) { record = previous }
+                                        }
+                                    } } label: { Image(systemName:"ellipsis").frame(width:38,height:38).contentShape(.rect) }.accessibilityLabel("平台操作").disabled(busy)
+                                }
+                            }
+                        }.font(.subheadline).buttonStyle(.borderless)
+                        if detailTypeSize.isAccessibilitySize {
+                            VStack(alignment:.leading,spacing:8) {
+                                HStack(spacing:8) {
+                                    TQPlatformMark(platform:platform,size:20)
+                                    Text(platform.title).font(.headline)
+                                }.accessibilityAddTraits(.isHeader)
+                                headerActions
+                            }
+                        } else {
                             HStack(spacing:8) {
-                                Image("Platform-" + platform.rawValue).resizable().scaledToFit()
-                                    .frame(width:20,height:20).accessibilityHidden(true)
+                                TQPlatformMark(platform:platform,size:20)
                                 Text(platform.title).font(.headline)
-                            }.accessibilityAddTraits(.isHeader)
-                            AdaptiveControls {
-                                let hasEntry = record?.links[platform.rawValue] != nil || record?.platformLinks?.contains(where:{ $0.target.source == platform }) == true
-                                if !hasEntry || ![Catalog.tmdb,.trakt].contains(platform) {
-                                    Button { editingAssociationID = nil; matchingPlatform = platform } label: {
-                                        Label("添加条目",systemImage:"plus").labelStyle(.iconOnly).frame(width:44,height:44)
-                                    }.matchedTransitionSource(id:"match:\(platform.rawValue)",in:browserTransition).disabled(busy)
-                                }
-                                if hasEntry {
-                                    Button("重新匹配") { matchingTask = Task { await findAssociations(replace:true,only:platform) } }
-                                        .disabled(busy)
-                                } else {
-                                    Button("匹配") { matchingTask = Task { await findAssociations(only:platform) } }
-                                        .disabled(busy)
-                                    if record?.hasNoEntry(platform) != true {
-                                        Menu { Button("设为无条目",role:.destructive) {
-                                            Task {
-                                                guard !busy else { return }
-                                                let previous = record
-                                                record?.setNoEntry(platform)
-                                                if !(await persistAssociations()) { record = previous }
-                                            }
-                                        } } label: { Image(systemName:"ellipsis").frame(width:44,height:44) }.accessibilityLabel("平台操作").disabled(busy)
-                                    }
-                                }
-                            }.font(.subheadline).buttonStyle(.borderless)
+                                Spacer(minLength:8)
+                                headerActions
+                            }.accessibilityElement(children:.contain)
                         }
                     }
                 }
 
-            }.padding(ShelfLayout.pageInset)
+            }.padding(TQ.Spacing.sheetInset)
         }
+        .scrollEdgeEffectStyle(.soft,for:.top)
     }
     private func associationCard<Content:View>(@ViewBuilder content:() -> Content) -> some View {
         VStack(alignment:.leading,spacing:12,content:content)
@@ -914,13 +1024,13 @@ struct WorkSheet: View {
             }
             AdaptiveControls {
                 Button("编辑集对应",systemImage:"list.number") { editingMapping = link }
-                    .buttonStyle(.glass).disabled(busy)
+                    .font(.subheadline.weight(.medium)).artworkContentSecondaryButton(theme).disabled(busy)
                     .matchedTransitionSource(id:"mapping:\(link.id)",in:browserTransition)
                 Button("AI 补全集对应",systemImage:"sparkles") {
                     episodeMatchingID = link.id
                     matchNotes[link.target.source.rawValue] = "准备复核季归属与集对应…"
                     matchingTask = Task { await findAssociations(only:link.target.source,selected:[link.target]) }
-                }.buttonStyle(.glass).disabled(busy)
+                }.font(.subheadline.weight(.medium)).artworkContentSecondaryButton(theme).disabled(busy)
             }
             if episodeMatchingID == link.id, let note = matchNotes[link.target.source.rawValue] {
                 HStack(alignment:.top,spacing:8) {
@@ -1400,7 +1510,7 @@ struct ExpandableSynopsis: View {
                         .onGeometryChange(for:CGFloat.self,of:{ $0.size.height },action:{ fullHeight = $0 })
                         .hidden().accessibilityHidden(true)
                 }
-            if overflows { Button(expanded ? "收起" : "更多") { expanded.toggle() }.frame(minWidth:44,minHeight:44) }
+            if overflows { Button(expanded ? "收起" : "更多") { withAnimation(.snappy(duration:0.25)) { expanded.toggle() } }.frame(minWidth:44,minHeight:44) }
         }.onChange(of:text) { _,_ in expanded = false }
             .onChange(of:overflows) { _,value in if !value { expanded = false } }
     }

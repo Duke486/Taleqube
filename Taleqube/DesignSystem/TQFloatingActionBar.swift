@@ -8,13 +8,17 @@ struct TQFloatingActionBar<Content: View>: View {
     var body: some View {
         GlassEffectContainer(spacing: 8) {
             Group {
-                if typeSize.isAccessibilitySize { HStack(spacing: 4, content: content).labelStyle(.iconOnly) }
-                else { HStack(spacing: 4, content: content) }
+                if typeSize.isAccessibilitySize { HStack(spacing: 8, content: content).labelStyle(.iconOnly) }
+                else { HStack(spacing: 8, content: content) }
             }
-            .padding(8).frame(maxWidth:tier == .compact ? .infinity : 560,minHeight:56).tqGlass()
+            .font(.subheadline.weight(.semibold))
+            .buttonStyle(.plain)
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .frame(maxWidth: tier == .compact ? .infinity : 560, minHeight: 52)
+            .tqGlass()
             .glassEffectTransition(reduceMotion ? .identity : .materialize)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, TQ.Spacing.l)
         .accessibilityElement(children: .contain).accessibilityLabel("批量操作")
     }
 }

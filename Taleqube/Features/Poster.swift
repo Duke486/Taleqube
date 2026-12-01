@@ -331,10 +331,12 @@ private struct CoverBadge: View {
     let fill: Color
     let ink: Color
     var body: some View {
-        Text(text).font(.caption.bold()).lineLimit(1)
+        Text(text).font(.caption2.bold()).lineLimit(1)
             .foregroundStyle(ink)
-            .padding(.horizontal,8).padding(.vertical,6)
-            .background(fill,in:Capsule())
+            .padding(.horizontal, 7).padding(.vertical, 3)
+            .frame(minHeight: 20)
+            .background(fill, in: Capsule())
+            .overlay { Capsule().strokeBorder(ink.opacity(0.18), lineWidth: 0.5) }
     }
 }
 
@@ -355,7 +357,7 @@ struct BookBadge: View {
     }
     var body: some View {
         CoverBadge(text:isNovel ? "文" : "漫",fill:fill,ink:ink)
-            .padding(7)
+            .padding(6)
             .accessibilityLabel(isNovel ? "小说" : "漫画")
     }
 }
@@ -418,7 +420,7 @@ struct StatusMenuLabel: View {
 struct CoverStatusBadge: View {
     let status: String
     var isBook = false
-    var body: some View { TQStatusPill(status:status,compact:true,isBook:isBook).padding(7) }
+    var body: some View { TQStatusPill(status:status,compact:true,isBook:isBook).padding(6) }
 }
 struct Poster: View {
     let work: Work

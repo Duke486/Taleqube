@@ -59,7 +59,7 @@ struct MappingEditorView: View {
                     TQCounter(title:"TMDB 起始集",value:Binding(get:{ tmdbFirst },set:{ tmdbFirst = min(100000,max(1,$0)) }),range:1...100000,unit:"集")
                     TQCounter(title:"集数",value:Binding(get:{ length },set:{ length = min(500,max(1,$0)) }),range:1...500,unit:"集")
                     Text(mappingPreview).font(.footnote.monospaced()).foregroundStyle(.secondary)
-                    Button("添加映射") { appendMapping() }.buttonStyle(.glass).frame(maxWidth:.infinity)
+                    Button("添加映射") { appendMapping() }.frame(maxWidth:.infinity)
                 }
                 if let map = association.mapping {
                     Section("匹配依据") {

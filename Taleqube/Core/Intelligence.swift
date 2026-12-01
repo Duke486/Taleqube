@@ -150,7 +150,10 @@ import CoreFoundation
         let allowed = Set(batch.map(\.id))
         var titles: [String:String] = [:]
         for row in object["titles"] as? [[String:String]] ?? [] {
-            if let id = row["id"], allowed.contains(id), let title = row["title"]?.trimmingCharacters(in:.whitespacesAndNewlines), !title.isEmpty, title.count <= 80, MediaLanguage.isLocalizedTitle(title) { titles[id] = title }
+            if let id = row["id"], allowed.contains(id), let rawTitle = row["title"] {
+                let title = MediaLanguage.plainText(rawTitle)
+                if !title.isEmpty, title.count <= 80, MediaLanguage.isLocalizedTitle(title) { titles[id] = title }
+            }
         }
         return titles
     }
@@ -407,7 +410,7 @@ extension Intelligence {
         var result:[String:String] = [:]
         for (id,raw) in fields {
             guard let text = values[id] as? String else { continue }
-            let clean = text.trimmingCharacters(in:.whitespacesAndNewlines)
+            let clean = MediaLanguage.plainText(text)
             guard !clean.isEmpty, clean.count <= max(500,raw.count * 5), !clean.contains("\u{0000}") else { continue }
             result[id] = clean
         }

@@ -36,7 +36,9 @@ struct CloudSyncView:View {
                 }
                 if sync.configuration.enabled {
                     HStack {
-                        Button("立即同步") { Task { await sync.synchronize() } }.buttonStyle(.glassProminent).disabled(sync.running || busy)
+                        Button("立即同步") { Task { await sync.synchronize() } }
+                            .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                            .disabled(sync.running || busy)
                         Spacer()
                         Menu {
                             Button("停用同步",role:.destructive) { config = sync.configuration; config.enabled = false; saveSettings() }.disabled(sync.running || busy || !loaded)
@@ -131,7 +133,7 @@ struct CloudSyncView:View {
             .sheet(isPresented:$showConnection) {
                 NavigationStack {
                     Form {
-                        Section("连接设置") {
+                        Section("S3 服务器") {
                             TextField("Endpoint",text:$config.endpoint).plainTextInput()
                             if config.endpoint.trimmingCharacters(in:.whitespacesAndNewlines).lowercased().hasPrefix("http://"),
                                let endpoint = config.connectionEndpoint, endpoint.scheme == "https" {
@@ -152,7 +154,7 @@ struct CloudSyncView:View {
                             }
                             Toggle("TLS 证书验证",isOn:$config.tlsVerify)
                             if !config.tlsVerify { TQBanner(kind:.warning,message:"此连接已关闭证书验证") }
-                            Button("保存同步设置") { saveSettings() }.buttonStyle(.glassProminent).disabled(sync.running || busy || !loaded)
+                            Button("保存同步设置") { saveSettings() }.disabled(sync.running || busy || !loaded)
                             Button("复制全部 S3 设置（含密钥）") {
                                 let value = S3SettingsTransfer(configuration:config,access:access,secret:secret)
                                 Task {
@@ -211,7 +213,9 @@ struct CloudSyncView:View {
                                 if revealRecovery {
                                     HStack {
                                         Text(recoveryPreview).font(.caption.monospaced()).textSelection(.enabled)
-                                        TQIconButton(systemImage:"doc.on.doc",label:"复制资料库恢复码") { UIPasteboard.general.string = recoveryPreview }
+                                        Button { UIPasteboard.general.string = recoveryPreview } label: {
+                                            Image(systemName:"doc.on.doc").frame(width:36,height:36).contentShape(.rect)
+                                        }.buttonStyle(.borderless).accessibilityLabel("复制资料库恢复码")
                                     }
                                 }
                             }
@@ -231,7 +235,7 @@ struct CloudSyncView:View {
                                     Text("先同步最新云端资料，再对同时有本机和云端版本的冲突采用云端版本。其他本机修改会保留。")
                                 }
                         }
-                    }.accessibilityIdentifier("cloud.connection").navigationTitle("连接设置")
+                    }.accessibilityIdentifier("cloud.connection").navigationTitle("连接设置").inlineNavigationTitle()
                         .onDisappear { showAccess = false; showSecret = false; revealRecovery = false; recoveryPreview = "" }
                         .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { showConnection = false } } }
                         .sheet(isPresented:$showImport) { importSheet }

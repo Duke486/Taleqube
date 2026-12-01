@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct TQSectionHeader<Accessory: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let title: String
     var detail: String?
     @ViewBuilder let accessory: () -> Accessory
@@ -10,10 +11,21 @@ struct TQSectionHeader<Accessory: View>: View {
         self.accessory = accessory
     }
     var body: some View {
-        AdaptiveControls {
-            Text(title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
-            if let detail { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
-            accessory()
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                    if let detail { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
+                }
+                accessory()
+            }
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                if let detail { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
+                Spacer(minLength: 8)
+                accessory()
+            }
         }
     }
 }
@@ -24,17 +36,81 @@ extension View {
             .background(fill, in: .rect(cornerRadius: TQ.Radius.card))
             .overlay { RoundedRectangle(cornerRadius: TQ.Radius.card).strokeBorder(.primary.opacity(0.06), lineWidth: 0.5) }
     }
+
+    /// Register custom column headers with the scroll edge so the system's
+    /// variable blur includes the status-bar safe area and fades into content.
+    func shelfTopBar<Bar: View>(@ViewBuilder content: () -> Bar) -> some View {
+        self
+            .safeAreaBar(edge: .top, spacing: 0, content: content)
+            .scrollEdgeEffectStyle(.soft, for: .top)
+    }
+
+    func horizontalShelfScrolling() -> some View {
+        self.fixedSize(horizontal: false, vertical: true)
+            .scrollBounceBehavior(.basedOnSize, axes: .vertical)
+            .scrollIndicators(.hidden)
+    }
+
+    @ViewBuilder func singleFingerScrollPan() -> some View {
+        #if canImport(UIKit)
+        background(PinchableScrollPanLimit().allowsHitTesting(false))
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder func inlineNavigationTitle() -> some View {
+        #if os(iOS)
+        navigationBarTitleDisplayMode(.inline)
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder func plainTextInput() -> some View {
+        #if os(iOS)
+        textInputAutocapitalization(.never).autocorrectionDisabled()
+        #else
+        autocorrectionDisabled()
+        #endif
+    }
 }
 
 enum TQ {
     enum Spacing {
         static let xs: CGFloat = 4, s: CGFloat = 8, m: CGFloat = 12, l: CGFloat = 16
+        static let sheetInset: CGFloat = 20, cardSpacing: CGFloat = 16
         static let xl: CGFloat = 24, xxl: CGFloat = 32, section: CGFloat = 40
     }
     enum Radius {
-        static let poster: CGFloat = 12, still: CGFloat = 14, season: CGFloat = 16, card: CGFloat = 20
+        static let poster: CGFloat = 12, still: CGFloat = 16, season: CGFloat = 16, card: CGFloat = 22
     }
 }
+
+#if canImport(UIKit)
+private struct PinchableScrollPanLimit: UIViewRepresentable {
+    func makeUIView(context: Context) -> LockView { LockView() }
+    func updateUIView(_ view: LockView, context: Context) { view.apply() }
+
+    final class LockView: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            apply()
+        }
+
+        func apply() {
+            var ancestor = superview
+            while let view = ancestor {
+                if let scrollView = view as? UIScrollView {
+                    scrollView.panGestureRecognizer.maximumNumberOfTouches = 1
+                    return
+                }
+                ancestor = view.superview
+            }
+        }
+    }
+}
+#endif
 
 private struct DesignSystemPreview: View {
     @State private var score = "85.5"

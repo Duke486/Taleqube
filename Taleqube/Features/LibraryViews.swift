@@ -90,7 +90,7 @@ struct LibraryImportView: View {
                                             suggestionTask = Task { await suggest(record,forceAI:true) }
                                         }
                                         Button("手动匹配",systemImage:"magnifyingglass") { manual = true }
-                                    }.font(.subheadline).buttonStyle(.glass).disabled(busy || matching || writing)
+                                    }.font(.subheadline).buttonStyle(.bordered).buttonBorderShape(.capsule).disabled(busy || matching || writing)
                                     if selected == nil {
                                         Button("直接添加来源条目") { accept(exception:true) }
                                             .font(.subheadline).disabled(busy || matching || writing)
@@ -100,8 +100,9 @@ struct LibraryImportView: View {
                             }.padding(16)
                         }
                         .background(Color(.systemGroupedBackground))
+                        .safeAreaInset(edge:.bottom,spacing:0) { importControls }
+                        .scrollEdgeEffectStyle(.soft,for:.bottom)
                         .id(index)
-                        importControls
                     }
                     .onGeometryChange(for:CGFloat.self,of:{ $0.size.width },action:{ importWidth = $0 })
                     .task(id:"\(rowIndex):\(candidate?.id ?? "")") {
@@ -171,7 +172,11 @@ struct LibraryImportView: View {
                                     .foregroundStyle(partial ? Color.yellow : failed ? Color.orange : ids.isEmpty ? .secondary : .green)
                             }
                             if !ids.isEmpty { Text("\(ids.count)").font(.footnote.monospacedDigit()) }
-                        }.padding(.horizontal,10).frame(minHeight:44).tqGlass()
+                        }
+                        .padding(.horizontal,12).frame(minHeight:36)
+                        .background(Color(.secondarySystemGroupedBackground),in:Capsule())
+                        .overlay { Capsule().strokeBorder(.primary.opacity(0.08),lineWidth:0.5) }
+                        .frame(minHeight:44).contentShape(.rect)
                     }.buttonStyle(.plain)
                         .accessibilityLabel("\(platform.title)，已匹配 \(ids.count) 个条目，\(partial ? "部分集匹配" : note)")
                 }
@@ -290,17 +295,18 @@ struct LibraryImportView: View {
             + (record.links[platform.rawValue]?.id ?? "") + String(record.hasNoEntry(platform))
     }
     private var importControls: some View {
-        GeometryReader { geometry in
+        GlassEffectContainer(spacing:12) {
             HStack(spacing:12) {
                 Button { if !writing { advance() } } label: {
-                    Text("跳过").frame(width: min(120,(geometry.size.width - 12) / 3),height:44)
+                    Text("跳过").frame(minWidth:88,minHeight:44)
                 }.buttonStyle(.glass).disabled(writing)
                 Button { accept(exception:false) } label: {
                     Text(index == records.count-1 ? (updating ? "更新并完成" : "添加并完成") : (updating ? "更新并继续" : "添加并继续"))
                         .frame(maxWidth:.infinity,minHeight:44)
                 }.buttonStyle(.glassProminent).disabled(selected == nil || busy || matching || writing)
             }
-        }.frame(height:56).padding(.horizontal,16).padding(.bottom,8)
+        }
+        .padding(.horizontal,16).padding(.vertical,10)
     }
     private func comparison(_ work:Work) -> some View {
         HStack(alignment:.top,spacing:16) {
@@ -381,19 +387,22 @@ struct LibraryImportView: View {
 
 struct WorkShelf: View {
     @Environment(\.tqLayoutTier) private var tier
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var works: [Work]
     @ScaledMetric(relativeTo:.subheadline) private var captionHeight: CGFloat = 62
     @AppStorage("shelf.cardWidth") private var preferredWidth: Double = 148
     @GestureState private var pinchWidth: CGFloat?
+    @State private var isPinching = false
+    @State private var suppressTapUntil = Date.distantPast
     @Environment(\.workTransition) private var transition
     @State private var shelfID = UUID()
     @State private var availableWidth: CGFloat = 0
     private var columnCount: Int {
-        max(1,Int((availableWidth + ShelfLayout.cardSpacing) / (liveWidth + ShelfLayout.cardSpacing)))
+        max(1,Int((availableWidth + TQ.Spacing.cardSpacing) / (liveWidth + TQ.Spacing.cardSpacing)))
     }
     private var cardWidth: CGFloat {
         guard availableWidth > 0 else { return liveWidth }
-        return (availableWidth - CGFloat(columnCount - 1) * ShelfLayout.cardSpacing) / CGFloat(columnCount)
+        return (availableWidth - CGFloat(columnCount - 1) * TQ.Spacing.cardSpacing) / CGFloat(columnCount)
     }
     private var liveWidth: CGFloat { pinchWidth ?? clampedWidth(preferredWidth) }
     private func clampedWidth(_ width:CGFloat) -> CGFloat { min(320,max(88,width)) }
@@ -414,16 +423,18 @@ struct WorkShelf: View {
         return Group {
             if horizontal {
                 ScrollView(.horizontal) {
-                    LazyHStack(alignment:.top,spacing:ShelfLayout.cardSpacing) {
+                    LazyHStack(alignment:.top,spacing:TQ.Spacing.cardSpacing) {
                         ForEach(works) { work in card(work,width:width) }
-                    }.scrollTargetLayout()
-                }.horizontalShelfScrolling().scrollTargetBehavior(.viewAligned)
+                    }.scrollTargetLayout().singleFingerScrollPan()
+                }
+                .scrollDisabled(isPinching)
+                .horizontalShelfScrolling().scrollTargetBehavior(.viewAligned)
             } else {
                 // Explicit rows avoid retaining adaptive grid geometry when a pinch changes the column count.
                 LazyVStack(alignment:.leading,spacing:tier == .compact ? 24 : 28) {
                     ForEach(0..<((works.count + columns - 1) / columns),id:\.self) { row in
                         let start = row * columns
-                        HStack(alignment:.top,spacing:ShelfLayout.cardSpacing) {
+                        HStack(alignment:.top,spacing:TQ.Spacing.cardSpacing) {
                             ForEach(works[start..<min(start + columns,works.count)]) { work in card(work,width:width) }
                         }
                     }
@@ -432,16 +443,28 @@ struct WorkShelf: View {
         }
         .frame(maxWidth:.infinity,alignment:.leading)
         .onGeometryChange(for:CGFloat.self,of:{ $0.size.width }) { availableWidth = $0 }
-        .simultaneousGesture(MagnifyGesture()
+        .highPriorityGesture(MagnifyGesture()
             .updating($pinchWidth) { value,state,transaction in
                 transaction.disablesAnimations = true
                 state = clampedWidth(preferredWidth * value.magnification)
             }
+            .onChanged { _ in
+                if !isPinching { isPinching = true }
+                suppressTapUntil = Date().addingTimeInterval(0.45)
+            }
             .onEnded { value in
-                var transaction = Transaction()
-                transaction.disablesAnimations = true
-                withTransaction(transaction) { preferredWidth = clampedWidth(preferredWidth * value.magnification) }
+                isPinching = false
+                suppressTapUntil = Date().addingTimeInterval(0.35)
+                withAnimation(reduceMotion ? nil : .snappy(duration:0.22)) {
+                    preferredWidth = clampedWidth(preferredWidth * value.magnification)
+                }
             })
+        .onChange(of:pinchWidth == nil) { _,ended in
+            if ended && isPinching {
+                isPinching = false
+                suppressTapUntil = Date().addingTimeInterval(0.35)
+            }
+        }
         #if targetEnvironment(macCatalyst)
         .toolbar { ToolbarItem(placement:.secondaryAction) {
             ControlGroup {
@@ -463,25 +486,26 @@ struct WorkShelf: View {
         let display = platformRecords == nil ? tracker.display(work) : tracker.platformDisplay(work)
         let title = display.title + (collectionIDs.contains(work.id) ? "（合集）" : "")
         let record = platformRecords?[work.id] ?? tracker.record(work)
+        let compactDensity = width < 110
         return VStack(alignment:.leading,spacing:10) {
             Button { activate(work) } label: {
-                Poster(work:display,showsBookBadge:!selecting).frame(width:width,height:width * 1.5)
+                Poster(work:display,showsBookBadge:!selecting && !compactDensity).frame(width:width,height:width * 1.5)
                     .overlay {
                         if selecting && selectedIDs.contains(work.id) {
-                            RoundedRectangle(cornerRadius:12).fill(.black.opacity(0.18))
-                                .overlay { RoundedRectangle(cornerRadius:12).strokeBorder(Color.accentColor,lineWidth:2) }
+                            RoundedRectangle(cornerRadius:TQ.Radius.poster).fill(.black.opacity(0.18))
+                                .overlay { RoundedRectangle(cornerRadius:TQ.Radius.poster).strokeBorder(Color.accentColor,lineWidth:2) }
                         }
                     }
                     .overlay(alignment:.bottomTrailing) {
                         if selecting {
                             Image(systemName:selectedIDs.contains(work.id) ? "checkmark.circle.fill" : "circle")
                                 .font(.title2).foregroundStyle(selectedIDs.contains(work.id) ? Color.accentColor : .white)
-                                .padding(8).tqGlass(.media,interactive:false,in:Circle()).padding(6)
+                                .padding(6).tqGlass(.media,interactive:false,in:Circle()).padding(6)
                         }
                     }
                     .overlay(alignment:.topTrailing) {
-                        if !selecting, let score = personal ? record.score : display.rating {
-                            TQScoreBadge(score:score * 10,label:"\(personal ? "我的评分" : display.source.title + " 均分")，\((score * 10).formatted()) 分").padding(7)
+                        if !selecting && !compactDensity, let score = personal ? record.score : display.rating {
+                            TQScoreBadge(score:score * 10,label:"\(personal ? "我的评分" : display.source.title + " 均分")，\((score * 10).formatted()) 分").padding(6)
                         }
                     }
                     .overlay(alignment:.topLeading) {
@@ -490,10 +514,18 @@ struct WorkShelf: View {
                         }
                     }
                     .overlay(alignment:.bottomLeading) {
-                        VStack(alignment:.leading,spacing:4) {
-                            if collectionIDs.contains(work.id) { Label("合集",systemImage:"square.stack.fill").font(.caption).padding(4).background(Color(.secondarySystemBackground),in:Capsule()) }
-                            if record.libraryException != nil { StatusBadge(text:"待确认") }
-                        }.padding(7)
+                        if !selecting && !compactDensity && (collectionIDs.contains(work.id) || record.libraryException != nil) {
+                            VStack(alignment:.leading,spacing:4) {
+                                if collectionIDs.contains(work.id) {
+                                    Label("合集",systemImage:"square.stack.fill")
+                                        .font(.caption2.weight(.semibold)).foregroundStyle(.white)
+                                        .padding(.horizontal,7).padding(.vertical,3).frame(minHeight:20)
+                                        .background(.black.opacity(0.76),in:Capsule())
+                                        .overlay { Capsule().strokeBorder(.white.opacity(0.22),lineWidth:0.5) }
+                                }
+                                if record.libraryException != nil { TQStatusPill(status:"待确认",compact:true) }
+                            }.padding(6)
+                        }
                     }
             }
             .buttonStyle(PressableCardStyle())
@@ -538,12 +570,15 @@ struct WorkShelf: View {
         .task(id:work.id + MediaLanguage.titleIdentity(work)) { await tracker.localize(work) }
     }
     private func activate(_ work:Work) {
+        guard !isPinching, pinchWidth == nil, Date() >= suppressTapUntil else { return }
         if selecting { onToggle?(work) } else { open(work) }
     }
 }
 struct PlatformShelfView: View {
     let source: Catalog
     @Environment(TrackingStore.self) private var tracker
+    @Environment(\.tqLayoutTier) private var tier
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var section = "片单"
     @State private var media = "影视"
     @State private var query = ""
@@ -556,6 +591,7 @@ struct PlatformShelfView: View {
     @State private var unimportedOnly = false
     @State private var selecting = false
     @State private var selectedIDs: Set<String> = []
+    @FocusState private var searchFocused: Bool
     private var rows: TrackingStore.PlatformShelfRows {
         tracker.platformShelfRows(source:source,media:media,query:query,status:status,unimportedOnly:unimportedOnly)
     }
@@ -575,36 +611,52 @@ struct PlatformShelfView: View {
             }
             TQFilterChip(title:"观看状态",value:status,isActive:status != "全部") { Picker("观看状态",selection:$status) { ForEach(["全部","已评分","进行中","已完成","已观看","计划中","已暂停","已放弃","重温中"],id:\.self) { Text($0).tag($0) } } }
             TQFilterChip(title:"导入状态",value:"仅未导入",isActive:unimportedOnly) { Picker("导入状态",selection:$unimportedOnly) { Text("全部条目").tag(false); Text("仅未导入").tag(true) } }
-            if !filterSummary.isEmpty { Button("重置筛选") { status = "全部"; media = "影视"; unimportedOnly = false } }
-        }.padding(.horizontal,16)
+            if !filterSummary.isEmpty { Button("重置筛选") { status = "全部"; media = "影视"; unimportedOnly = false }.font(.subheadline).frame(minHeight:44) }
+        }.tqPageInset()
     }
-    private var sectionPicker: some View {
-        Picker("浏览",selection:$section) { Text("片单").tag("片单"); Text("发现").tag("发现") }
-            .pickerStyle(.segmented).frame(maxWidth:360).padding(.horizontal,16)
+    private var sectionHeaderRow: some View {
+        HStack(alignment:.center,spacing:12) {
+            Picker("浏览",selection:$section) { Text("片单").tag("片单"); Text("发现").tag("发现") }
+                .pickerStyle(.segmented)
+                .frame(maxWidth:tier == .compact ? .infinity : 220)
+            if tier != .compact { Spacer(minLength:0) }
+        }
+        .tqPageInset()
     }
     var body: some View {
-        VStack(alignment:.leading,spacing:8) {
+        Group {
             if section == "发现" {
-                sectionPicker
-                CatalogBrowserView(source:source)
+                CatalogBrowserView(source:source,compactHeader:true,topHeader:{ AnyView(sectionHeaderRow) })
+                    .navigationSubtitle("")
             } else {
                 ScrollView {
-                    VStack(alignment:.leading,spacing:8) {
-                        sectionPicker
-                        TQInlineSearchField(query:$query,prompt:"搜索片单").padding(.horizontal,16)
+                    VStack(alignment:.leading,spacing:12) {
+                        sectionHeaderRow
+                        if tier == .regular {
+                            TQInlineSearchField(query:$query,prompt:"搜索片单",focus:$searchFocused)
+                                .tqPageInset()
+                        }
                         platformFilters
-                        shelfContents.padding(16)
-                    }.padding(.top,8)
+                        shelfContents.tqPageInset(.horizontal).padding(.bottom,TQ.Spacing.xl)
+                    }
+                    .padding(.top,TQ.Spacing.xs)
                 }
                 .scrollDismissesKeyboard(.interactively)
+                .scrollEdgeEffectStyle(.soft,for:.top)
+                .modifier(TQPageSearch(query:$query,prompt:"搜索片单",focus:$searchFocused))
                 .safeAreaInset(edge:.bottom,spacing:0) {
                     if selecting {
                         TQFloatingActionBar {
                             Button("导入所选（\(selectedImports.count)）",systemImage:"square.and.arrow.down") { importBatch = LibraryImportBatch(records:selectedImports) }
-                                .buttonStyle(.glassProminent).disabled(selectedImports.isEmpty)
-                            Button("从此平台删除",systemImage:"trash",role:.destructive) {
+                                .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                                .disabled(selectedImports.isEmpty)
+                            Spacer(minLength:0)
+                            Button(role:.destructive) {
                                 confirmDeletion(of:selectedWorks)
-                            }.buttonStyle(.bordered).disabled(selectedWorks.isEmpty)
+                            } label: {
+                                Label("从此平台删除",systemImage:"trash")
+                                    .padding(.horizontal,10).frame(minHeight:40).contentShape(.capsule)
+                            }.foregroundStyle(.red).disabled(selectedWorks.isEmpty)
                         }
                         .padding(.vertical,8)
                         .disabled(deleting)
@@ -712,9 +764,15 @@ struct ShelfTabs<Value:Hashable>: View {
 }
 
 struct CatalogBrowserView: View {
-    @State private var editingGenre = false
     var source: Catalog?
+    var compactHeader = false
+    var topHeader: (() -> AnyView)? = nil
     @Environment(TrackingStore.self) private var tracker
+    @Environment(\.tqLayoutTier) private var tier
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var showingMoreFilters = false
     @State private var category:DiscoveryCategory = .tv
     @State private var chosenSource:Catalog = .tmdb
     @State private var query = ""
@@ -737,35 +795,151 @@ struct CatalogBrowserView: View {
     private var categories:[DiscoveryCategory] { DiscoveryCategory.allCases.filter { source == nil || $0.sources.contains(source!) } }
     private var cacheKey: String { "\(category.rawValue)|\(catalog.rawValue)|\(options.key)|\(tmdb.key)|\(providerOptions.key)|\(submittedQuery)" }
     private var searchKey: String { cacheKey + "|\(revision)" }
+    private var categorySelection: Binding<DiscoveryCategory> {
+        Binding(get:{ category },set:{ value in
+            category = value; chosenSource = value.defaultSource; filters = AniListFilters(); tmdb = TMDBFilters(); provider = ProviderFilters()
+        })
+    }
+    private var secondaryFilterCount: Int {
+        switch catalog {
+        case .anilist:
+            return [(kind != .manga && (filters.season ?? "") != ""),
+                    (filters.status ?? "") != "",
+                    (kind != .movie && (filters.format ?? "") != ""),
+                    (filters.minimumScore ?? 0) != 0,
+                    (filters.country ?? "") != ""].filter { $0 }.count
+        case .tmdb:
+            return [!tmdb.language.isEmpty,
+                    tmdb.minimumScore != 0,
+                    tmdb.minimumVotes != 0,
+                    kind == .movie ? tmdb.maximumRuntime != 0 : !tmdb.status.isEmpty].filter { $0 }.count
+        case .bangumi:
+            return [(kind != .manga && !provider.season.isEmpty),
+                    provider.minimumScore != 0,
+                    !provider.genre.isEmpty].filter { $0 }.count
+        case .mal, .trakt:
+            return 0
+        }
+    }
+    private var supportsMoreFilters: Bool {
+        switch catalog {
+        case .anilist, .bangumi: true
+        case .tmdb: submittedQuery.isEmpty
+        case .mal, .trakt: false
+        }
+    }
     private var discoveryFilters: some View {
-        VStack(alignment:.leading,spacing:4) {
-            ShelfTabs(values:categories,selection:Binding(get:{ category },set:{ value in
-                category = value; chosenSource = value.defaultSource; filters = AniListFilters(); tmdb = TMDBFilters(); provider = ProviderFilters()
-            }),title:{ $0.rawValue })
+        VStack(alignment:.leading,spacing:6) {
+            if !compactHeader {
+                ShelfTabs(values:categories,selection:categorySelection,title:{ $0.rawValue })
+                    .frame(maxWidth:tier == .compact ? .infinity : 360,alignment:.leading)
+            }
             TQFilterBar {
-            if source == nil {
-                TQFilterChip(title:"来源",value:chosenSource.title,isActive:true,platform:chosenSource) { Picker("来源",selection:$chosenSource) { ForEach(category.sources) { item in Label { Text(item.title) } icon: { TQPlatformMark(platform:item) }.tag(item) } } }
-            } else { Text("来源：" + catalog.title).font(.caption).foregroundStyle(.secondary) }
+                if compactHeader {
+                    TQFilterChip(title:"分类",value:category.rawValue,isActive:true,alwaysShowsValue:true) {
+                        Picker("分类",selection:categorySelection) { ForEach(categories) { Text($0.rawValue).tag($0) } }
+                    }
+                }
+                if source == nil {
+                    TQFilterChip(title:"来源",value:chosenSource.title,isActive:true,platform:chosenSource) { Picker("来源",selection:$chosenSource) { ForEach(category.sources) { item in Label { Text(item.title) } icon: { TQPlatformMark(platform:item) }.tag(item) } } }
+                }
 
                 if catalog == .anilist { filterControls }
                 if catalog == .tmdb { tmdbControls }
                 if ![Catalog.tmdb,.anilist].contains(catalog) { providerControls }
-            }
-            if catalog == .tmdb && !submittedQuery.isEmpty { Text("搜索结果不使用筛选").font(.footnote).foregroundStyle(.secondary) }
-        }.padding(.horizontal,16)
 
+                if supportsMoreFilters {
+                    moreFiltersButton
+                }
+            }
+            if catalog == .tmdb && !submittedQuery.isEmpty {
+                Text("搜索时仅按年份筛选").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .tqPageInset()
+        .animation(.snappy(duration:0.22),value:submittedQuery.isEmpty)
+    }
+    private var moreFiltersButton: some View {
+        let active = secondaryFilterCount > 0
+        return Button { showingMoreFilters = true } label: {
+            HStack(spacing:4) {
+                Image(systemName:"slider.horizontal.3").font(.caption)
+                Text(active ? "更多筛选 · \(secondaryFilterCount)" : "更多筛选")
+            }
+            .font(.subheadline.weight(active ? .semibold : .regular))
+            .foregroundStyle(active ? Color.accentColor : .primary)
+            .padding(.horizontal,14).frame(minHeight:36)
+            .tqGlass(interactive:true,tint:active ? Color.accentColor.opacity(scheme == .dark ? 0.24 : 0.14) : nil)
+            .frame(minHeight:44).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(active ? "更多筛选，已启用 \(secondaryFilterCount) 项" : "更多筛选")
+        .popover(isPresented:$showingMoreFilters) {
+            NavigationStack {
+                Form {
+                    if catalog == .anilist { anilistSecondaryFilters }
+                    else if catalog == .tmdb { tmdbSecondaryFilters }
+                    else if catalog == .bangumi { bangumiSecondaryFilters }
+                }
+                .navigationTitle("更多筛选").inlineNavigationTitle()
+                .toolbar {
+                    if secondaryFilterCount > 0 {
+                        ToolbarItem(placement:.cancellationAction) {
+                            Button("重置") { resetSecondaryFilters() }
+                        }
+                    }
+                    ToolbarItem(placement:.confirmationAction) {
+                        Button("完成") { showingMoreFilters = false }
+                    }
+                }
+            }
+            .frame(minWidth:320,idealWidth:360,minHeight:340,idealHeight:420)
+            .presentationDetents([.medium,.large])
+            .presentationCompactAdaptation(sizeClass == .compact ? .sheet : .popover)
+        }
+    }
+    private func resetSecondaryFilters() {
+        switch catalog {
+        case .anilist:
+            filters.season = nil; filters.status = nil; filters.format = nil; filters.minimumScore = nil; filters.country = nil
+        case .tmdb:
+            tmdb.language = ""; tmdb.minimumScore = 0; tmdb.minimumVotes = 0; tmdb.maximumRuntime = 0; tmdb.status = ""
+        case .bangumi:
+            provider.season = ""; provider.minimumScore = 0; provider.genre = ""
+        case .mal, .trakt:
+            break
+        }
     }
     var body: some View {
-        VStack(alignment:.leading,spacing:8) {
-            discoveryFilters
-            ScrollView { VStack(alignment:.leading,spacing:18) {
-            if !terms.isEmpty { Text("已搜索：" + terms.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary) }
-            ForEach(notices,id:\.self) { TQBanner(kind:.warning,message:$0) }
-            if !busy && results.isEmpty { ContentUnavailableView(notices.isEmpty ? "没有匹配的作品" : "作品加载失败",systemImage:"magnifyingglass",description:Text(notices.isEmpty ? "试试其他搜索词或重置筛选。" : "请检查来源配置后重试。")); if !notices.isEmpty { Button("重新加载") { revision = UUID() } } }
-            WorkShelf(works:results)
-            if more { Button("加载更多") { Task { await loadMore() } }.buttonStyle(.glass).disabled(busy).frame(maxWidth:.infinity) }
-        }.padding(16) }
+        ScrollView {
+            VStack(alignment:.leading,spacing:14) {
+                if let topHeader { topHeader() }
+                if tier == .regular {
+                    TQInlineSearchField(query:$query,prompt:"搜索作品",focus:$focused,submit:submit)
+                        .tqPageInset()
+                }
+                discoveryFilters
+                VStack(alignment:.leading,spacing:18) {
+                    if !terms.isEmpty { Text("已搜索：" + terms.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary) }
+                    ForEach(notices,id:\.self) { TQBanner(kind:.warning,message:$0) }
+                    if !busy && results.isEmpty {
+                        ContentUnavailableView(notices.isEmpty ? "没有匹配的作品" : "作品加载失败",systemImage:"magnifyingglass",description:Text(notices.isEmpty ? "试试其他搜索词或重置筛选。" : "请检查来源配置后重试。"))
+                        if !notices.isEmpty { Button("重新加载") { revision = UUID() }.buttonStyle(.bordered).buttonBorderShape(.capsule) }
+                    }
+                    WorkShelf(works:results)
+                    if more {
+                        Button("加载更多") { Task { await loadMore() } }
+                            .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                            .disabled(busy).frame(maxWidth:.infinity)
+                    }
+                }
+                .tqPageInset(.horizontal)
+                .padding(.bottom,TQ.Spacing.xl)
+            }
+            .padding(.top,TQ.Spacing.xs)
         }
+        .scrollDismissesKeyboard(.interactively)
+        .scrollEdgeEffectStyle(.soft,for:.top)
         .modifier(TQPageSearch(query:$query,prompt:"搜索作品",focus:$focused,submit:submit))
         .onChange(of: query) { _, value in if value.isEmpty && !submittedQuery.isEmpty { submit() } }
         .task(id:searchKey) { await search() }
@@ -773,7 +947,7 @@ struct CatalogBrowserView: View {
             if !categories.contains(category), let first = categories.first { category = first }
             if source == nil && tracker.wantsSearchFocus { focused = true; tracker.wantsSearchFocus = false }
         }
-        .onChange(of:chosenSource) { _,_ in provider = ProviderFilters() }
+        .onChange(of:chosenSource) { _,_ in provider = ProviderFilters(); showingMoreFilters = false }
         .onChange(of:tracker.searchFocusRequest) { _,_ in if source == nil { focused = true; tracker.wantsSearchFocus = false } }
         .onChange(of:tracker.refreshRequest) { _,_ in
             guard tracker.refreshSource == source else { return }
@@ -787,39 +961,43 @@ struct CatalogBrowserView: View {
     }
     private var filterControls: some View {
         Group {
-            Group {
-                TQFilterChip(title:"年份",value:String((filters.year ?? 0)),isActive:(filters.year ?? 0) != 0) { Picker("年份",selection:Binding(get:{ filters.year ?? 0 },set:{ filters.year = $0 == 0 ? nil : $0 })) {
-                    Text("全部年份").tag(0); ForEach(years,id:\.self) { Text(String($0)).tag($0) }
-                } }
-                if kind != .manga { TQFilterChip(title:"季度",value:["":"全部季度", "WINTER":"冬季", "SPRING":"春季", "SUMMER":"夏季", "FALL":"秋季"][(filters.season ?? "")] ?? (filters.season ?? ""),isActive:(filters.season ?? "") != "") { Picker("季度",selection:optional(\.season)) { Text("全部季度").tag(""); Text("冬季").tag("WINTER"); Text("春季").tag("SPRING"); Text("夏季").tag("SUMMER"); Text("秋季").tag("FALL") } } }
-            }
-            Group {
-                TQFilterChip(title:"排序",value:filters.sort.title,isActive:filters.sort != .popular) { Picker("排序",selection:$filters.sort) { ForEach(BrowseSort.allCases) { Text($0.title).tag($0) } } }
-                TQFilterChip(title:"发行状态",value:["":"全部状态", "RELEASING":"连载中", "FINISHED":"已完结", "NOT_YET_RELEASED":"未发行", "CANCELLED":"已取消", "HIATUS":"休刊中"][(filters.status ?? "")] ?? (filters.status ?? ""),isActive:(filters.status ?? "") != "") { Picker("发行状态",selection:optional(\.status)) { Text("全部状态").tag(""); Text("连载中").tag("RELEASING"); Text("已完结").tag("FINISHED"); Text("未发行").tag("NOT_YET_RELEASED"); Text("已取消").tag("CANCELLED"); Text("休刊中").tag("HIATUS") } }
-            }
-            Group {
-                if kind != .movie {
-                    TQFilterChip(title:"形式",value:["":"全部形式", "MANGA":"漫画", "NOVEL":"轻小说", "ONE_SHOT":"短篇", "TV":"TV", "TV_SHORT":"短篇 TV", "MOVIE":"电影", "OVA":"OVA", "ONA":"ONA", "SPECIAL":"特别篇", "MUSIC":"音乐"][(filters.format ?? "")] ?? (filters.format ?? ""),isActive:(filters.format ?? "") != "") { Picker("形式",selection:optional(\.format)) {
-                        Text("全部形式").tag("")
-                        if kind == .manga { Text("漫画").tag("MANGA"); Text("轻小说").tag("NOVEL"); Text("短篇").tag("ONE_SHOT") }
-                        else { Text("TV").tag("TV"); Text("短篇 TV").tag("TV_SHORT"); if category == .anime { Text("电影").tag("MOVIE") }; Text("OVA").tag("OVA"); Text("ONA").tag("ONA"); Text("特别篇").tag("SPECIAL"); Text("音乐").tag("MUSIC") }
-                    } }
+            TQFilterChip(title:"年份",value:String((filters.year ?? 0)),isActive:(filters.year ?? 0) != 0) { Picker("年份",selection:Binding(get:{ filters.year ?? 0 },set:{ filters.year = $0 == 0 ? nil : $0 })) {
+                Text("全部年份").tag(0); ForEach(years,id:\.self) { Text(String($0)).tag($0) }
+            } }
+            TQFilterChip(title:"排序",value:filters.sort.title,isActive:filters.sort != .popular) { Picker("排序",selection:$filters.sort) { ForEach(BrowseSort.allCases) { Text($0.title).tag($0) } } }
+            TQFilterChip(title:"题材",value:["Action":"动作", "Adventure":"冒险", "Comedy":"喜剧", "Drama":"剧情", "Fantasy":"奇幻", "Horror":"恐怖", "Mystery":"悬疑", "Romance":"恋爱", "Sci-Fi":"科幻", "Slice of Life":"日常", "Sports":"运动", "Thriller":"惊悚", "Supernatural":"超自然", "Psychological":"心理", "Mecha":"机甲", "Music":"音乐", "Mahou Shoujo":"魔法少女"][(filters.genre ?? "")] ?? "全部题材",isActive:(filters.genre ?? "") != "") { Picker("题材",selection:optional(\.genre)) {
+                Text("全部题材").tag("")
+                ForEach(["动作|Action","冒险|Adventure","喜剧|Comedy","剧情|Drama","奇幻|Fantasy","恐怖|Horror","悬疑|Mystery","恋爱|Romance","科幻|Sci-Fi","日常|Slice of Life","运动|Sports","惊悚|Thriller","超自然|Supernatural","心理|Psychological","机甲|Mecha","音乐|Music","魔法少女|Mahou Shoujo"],id:\.self) { item in
+                    let parts = item.components(separatedBy:"|"); Text(parts[0]).tag(parts[1])
                 }
-                TQFilterChip(title:"题材",value:["Action":"动作", "Adventure":"冒险", "Comedy":"喜剧", "Drama":"剧情", "Fantasy":"奇幻", "Horror":"恐怖", "Mystery":"悬疑", "Romance":"恋爱", "Sci-Fi":"科幻", "Slice of Life":"日常", "Sports":"运动", "Thriller":"惊悚", "Supernatural":"超自然", "Psychological":"心理", "Mecha":"机甲", "Music":"音乐", "Mahou Shoujo":"魔法少女"][(filters.genre ?? "")] ?? "全部题材",isActive:(filters.genre ?? "") != "") { Picker("题材",selection:optional(\.genre)) {
-                    Text("全部题材").tag("")
-                    ForEach(["动作|Action","冒险|Adventure","喜剧|Comedy","剧情|Drama","奇幻|Fantasy","恐怖|Horror","悬疑|Mystery","恋爱|Romance","科幻|Sci-Fi","日常|Slice of Life","运动|Sports","惊悚|Thriller","超自然|Supernatural","心理|Psychological","机甲|Mecha","音乐|Music","魔法少女|Mahou Shoujo"],id:\.self) { item in
-                        let parts = item.components(separatedBy:"|"); Text(parts[0]).tag(parts[1])
-                    }
-                } }
-            }
-            Group {
-                TQFilterChip(title:"最低评分",value:String((filters.minimumScore ?? 0)) + " 分以上",isActive:(filters.minimumScore ?? 0) != 0) { Picker("最低评分",selection:Binding(get:{ filters.minimumScore ?? 0 },set:{ filters.minimumScore = $0 == 0 ? nil : $0 })) {
-                    Text("不限评分").tag(0); ForEach([50,60,70,80,90],id:\.self) { Text("\($0) 分以上").tag($0) }
-                } }
-                TQFilterChip(title:"地区",value:["":"全部地区", "JP":"日本", "CN":"中国", "KR":"韩国", "TW":"台湾"][(filters.country ?? "")] ?? (filters.country ?? ""),isActive:(filters.country ?? "") != "") { Picker("地区",selection:optional(\.country)) { Text("全部地区").tag(""); Text("日本").tag("JP"); Text("中国").tag("CN"); Text("韩国").tag("KR"); Text("台湾").tag("TW") } }
-                if filters != AniListFilters() { Button("重置") { filters = AniListFilters() }.frame(minHeight:44) }
-            }
+            } }
+            if filters != AniListFilters() { Button("重置") { filters = AniListFilters() }.font(.subheadline).frame(minHeight:44) }
         }.pickerStyle(.menu)
+    }
+    @ViewBuilder private var anilistSecondaryFilters: some View {
+        Section {
+            if kind != .manga {
+                Picker("季度",selection:optional(\.season)) {
+                    Text("全部季度").tag(""); Text("冬季").tag("WINTER"); Text("春季").tag("SPRING"); Text("夏季").tag("SUMMER"); Text("秋季").tag("FALL")
+                }
+            }
+            Picker("发行状态",selection:optional(\.status)) {
+                Text("全部状态").tag(""); Text("连载中").tag("RELEASING"); Text("已完结").tag("FINISHED"); Text("未发行").tag("NOT_YET_RELEASED"); Text("已取消").tag("CANCELLED"); Text("休刊中").tag("HIATUS")
+            }
+            if kind != .movie {
+                Picker("形式",selection:optional(\.format)) {
+                    Text("全部形式").tag("")
+                    if kind == .manga { Text("漫画").tag("MANGA"); Text("轻小说").tag("NOVEL"); Text("短篇").tag("ONE_SHOT") }
+                    else { Text("TV").tag("TV"); Text("短篇 TV").tag("TV_SHORT"); if category == .anime { Text("电影").tag("MOVIE") }; Text("OVA").tag("OVA"); Text("ONA").tag("ONA"); Text("特别篇").tag("SPECIAL"); Text("音乐").tag("MUSIC") }
+                }
+            }
+            Picker("最低评分",selection:Binding(get:{ filters.minimumScore ?? 0 },set:{ filters.minimumScore = $0 == 0 ? nil : $0 })) {
+                Text("不限评分").tag(0); ForEach([50,60,70,80,90],id:\.self) { Text("\($0) 分以上").tag($0) }
+            }
+            Picker("地区",selection:optional(\.country)) {
+                Text("全部地区").tag(""); Text("日本").tag("JP"); Text("中国").tag("CN"); Text("韩国").tag("KR"); Text("台湾").tag("TW")
+            }
+        }
     }
     private var tmdbGenres:[(String,Int)] {
         kind == .movie ? [("动作",28),("冒险",12),("动画",16),("喜剧",35),("犯罪",80),("纪录",99),("剧情",18),("家庭",10751),("奇幻",14),("历史",36),("恐怖",27),("音乐",10402),("悬疑",9648),("爱情",10749),("科幻",878),("惊悚",53),("战争",10752),("西部",37)] : [("动作冒险",10759),("动画",16),("喜剧",35),("犯罪",80),("纪录",99),("剧情",18),("家庭",10751),("儿童",10762),("悬疑",9648),("真人秀",10764),("科幻奇幻",10765),("战争政治",10768)]
@@ -827,32 +1005,53 @@ struct CatalogBrowserView: View {
     private var tmdbControls: some View {
         Group {
             TQFilterChip(title:"年份",value:String(tmdb.year),isActive:tmdb.year != 0) { Picker("年份",selection:$tmdb.year) { Text("全部年份").tag(0); ForEach(years,id:\.self) { Text(String($0)).tag($0) } } }
-            Group {
-                Group {
-                    TQFilterChip(title:"排序",value:["popularity.desc":"人气从高到低", "popularity.asc":"人气从低到高", "vote_average.desc":"评分降序", "vote_average.asc":"评分升序", "vote_count.desc":"评分人数", "primary_release_date.desc":"最新发行", "first_air_date.desc":"最新发行", "primary_release_date.asc":"最早发行", "first_air_date.asc":"最早发行"][tmdb.sort] ?? tmdb.sort,isActive:tmdb.sort != "popularity.desc") { Picker("排序",selection:$tmdb.sort) {
-                        Text("人气从高到低").tag("popularity.desc"); Text("人气从低到高").tag("popularity.asc")
-                        Text("评分降序").tag("vote_average.desc"); Text("评分升序").tag("vote_average.asc")
-                        Text("评分人数").tag("vote_count.desc")
-                        Text("最新发行").tag(kind == .movie ? "primary_release_date.desc" : "first_air_date.desc")
-                        Text("最早发行").tag(kind == .movie ? "primary_release_date.asc" : "first_air_date.asc")
-                    } }
-                    TQFilterChip(title:"题材",value:tmdbGenres.first { $0.1 == tmdb.genre }?.0 ?? "全部题材",isActive:tmdb.genre != 0) { Picker("题材",selection:$tmdb.genre) { Text("全部题材").tag(0); ForEach(tmdbGenres,id:\.1) { Text($0.0).tag($0.1) } } }
-                }
-                Group {
-                    TQFilterChip(title:"原始语言",value:["":"全部语言", "zh":"中文", "en":"英语", "ja":"日语", "ko":"韩语", "fr":"法语", "es":"西班牙语", "cn":"粤语"][tmdb.language] ?? tmdb.language,isActive:tmdb.language != "") { Picker("原始语言",selection:$tmdb.language) { Text("全部语言").tag(""); Text("中文").tag("zh"); Text("英语").tag("en"); Text("日语").tag("ja"); Text("韩语").tag("ko"); Text("法语").tag("fr"); Text("西班牙语").tag("es"); Text("粤语").tag("cn") } }
-                    TQFilterChip(title:"最低评分",value:String(tmdb.minimumScore * 10) + " 分以上",isActive:tmdb.minimumScore != 0) { Picker("最低评分",selection:$tmdb.minimumScore) { Text("不限评分").tag(0); ForEach(5...9,id:\.self) { Text("\($0 * 10) 分以上").tag($0) } } }
-                }
-                Group {
-                    TQFilterChip(title:"评分人数",value:String(tmdb.minimumVotes),isActive:tmdb.minimumVotes != 0) { Picker("评分人数",selection:$tmdb.minimumVotes) { Text("评分人数不限").tag(0); ForEach([50,100,500,1000,5000],id:\.self) { Text("至少 \($0) 人").tag($0) } } }
-                    if kind == .movie {
-                        TQFilterChip(title:"时长",value:String(tmdb.maximumRuntime),isActive:tmdb.maximumRuntime != 0) { Picker("时长",selection:$tmdb.maximumRuntime) { Text("不限时长").tag(0); ForEach([60,90,120,150,180],id:\.self) { Text("\($0) 分钟以内").tag($0) } } }
-                    } else {
-                        TQFilterChip(title:"状态",value:["":"全部状态", "0":"播出中", "1":"计划中", "2":"制作中", "3":"已完结", "4":"已取消", "5":"试播"][tmdb.status] ?? tmdb.status,isActive:tmdb.status != "") { Picker("状态",selection:$tmdb.status) { Text("全部状态").tag(""); Text("播出中").tag("0"); Text("计划中").tag("1"); Text("制作中").tag("2"); Text("已完结").tag("3"); Text("已取消").tag("4"); Text("试播").tag("5") } }
-                    }
-                }
-            }.disabled(!submittedQuery.isEmpty)
-            if tmdb != TMDBFilters() { Button("重置筛选") { tmdb = TMDBFilters() }.frame(minHeight:44) }
+            if submittedQuery.isEmpty {
+                TQFilterChip(title:"排序",value:["popularity.desc":"人气从高到低", "popularity.asc":"人气从低到高", "vote_average.desc":"评分降序", "vote_average.asc":"评分升序", "vote_count.desc":"评分人数", "primary_release_date.desc":"最新发行", "first_air_date.desc":"最新发行", "primary_release_date.asc":"最早发行", "first_air_date.asc":"最早发行"][tmdb.sort] ?? tmdb.sort,isActive:tmdb.sort != "popularity.desc") { Picker("排序",selection:$tmdb.sort) {
+                    Text("人气从高到低").tag("popularity.desc"); Text("人气从低到高").tag("popularity.asc")
+                    Text("评分降序").tag("vote_average.desc"); Text("评分升序").tag("vote_average.asc")
+                    Text("评分人数").tag("vote_count.desc")
+                    Text("最新发行").tag(kind == .movie ? "primary_release_date.desc" : "first_air_date.desc")
+                    Text("最早发行").tag(kind == .movie ? "primary_release_date.asc" : "first_air_date.asc")
+                } }
+                TQFilterChip(title:"题材",value:tmdbGenres.first { $0.1 == tmdb.genre }?.0 ?? "全部题材",isActive:tmdb.genre != 0) { Picker("题材",selection:$tmdb.genre) { Text("全部题材").tag(0); ForEach(tmdbGenres,id:\.1) { Text($0.0).tag($0.1) } } }
+            }
+            if tmdb != TMDBFilters() { Button("重置筛选") { tmdb = TMDBFilters() }.font(.subheadline).frame(minHeight:44) }
         }.pickerStyle(.menu)
+    }
+    @ViewBuilder private var tmdbSecondaryFilters: some View {
+        Section {
+            Picker("原始语言",selection:$tmdb.language) {
+                Text("全部语言").tag(""); Text("中文").tag("zh"); Text("英语").tag("en"); Text("日语").tag("ja"); Text("韩语").tag("ko"); Text("法语").tag("fr"); Text("西班牙语").tag("es"); Text("粤语").tag("cn")
+            }
+            Picker("最低评分",selection:$tmdb.minimumScore) {
+                Text("不限评分").tag(0); ForEach(5...9,id:\.self) { Text("\($0 * 10) 分以上").tag($0) }
+            }
+            Picker("评分人数",selection:$tmdb.minimumVotes) {
+                Text("评分人数不限").tag(0); ForEach([50,100,500,1000,5000],id:\.self) { Text("至少 \($0) 人").tag($0) }
+            }
+            if kind == .movie {
+                Picker("时长",selection:$tmdb.maximumRuntime) {
+                    Text("不限时长").tag(0); ForEach([60,90,120,150,180],id:\.self) { Text("\($0) 分钟以内").tag($0) }
+                }
+            } else {
+                Picker("状态",selection:$tmdb.status) {
+                    Text("全部状态").tag(""); Text("播出中").tag("0"); Text("计划中").tag("1"); Text("制作中").tag("2"); Text("已完结").tag("3"); Text("已取消").tag("4"); Text("试播").tag("5")
+                }
+            }
+        }
+    }
+    @ViewBuilder private var bangumiSecondaryFilters: some View {
+        Section {
+            if kind != .manga {
+                Picker("季度",selection:$provider.season) {
+                    Text("全部季度").tag(""); Text("冬季").tag("WINTER"); Text("春季").tag("SPRING"); Text("夏季").tag("SUMMER"); Text("秋季").tag("FALL")
+                }.disabled(provider.year == 0)
+            }
+            Picker("最低评分",selection:$provider.minimumScore) {
+                Text("不限评分").tag(0); ForEach(5...9,id:\.self) { Text("\($0 * 10) 分以上").tag($0) }
+            }
+            TextField("题材标签",text:$provider.genre)
+        }
     }
     private var providerControls: some View {
         Group {
@@ -861,11 +1060,11 @@ struct CatalogBrowserView: View {
                     if provider.year > 0 && kind != .manga {
                         TQFilterChip(title:"季度排序",value:["":"评分", "bypopularity":"人气"][provider.sort] ?? provider.sort,isActive:provider.sort != "") { Picker("季度排序",selection:$provider.sort) { Text("评分").tag(""); Text("人气").tag("bypopularity") } }
                     } else {
-                    TQFilterChip(title:"榜单",value:["":"评分榜", "bypopularity":"人气榜", "favorite":"收藏榜", "airing":"正在播出", "upcoming":"即将播出", "tv":"TV", "ova":"OVA", "movie":"电影", "special":"特别篇", "manga":"漫画", "novels":"小说", "oneshots":"短篇", "doujin":"同人志", "manhwa":"韩漫", "manhua":"华语漫画"][provider.sort] ?? provider.sort,isActive:provider.sort != "") { Picker("榜单",selection:$provider.sort) {
-                        Text("评分榜").tag(""); Text("人气榜").tag("bypopularity"); Text("收藏榜").tag("favorite")
-                        if kind != .manga { Text("正在播出").tag("airing"); Text("即将播出").tag("upcoming"); Text("TV").tag("tv"); Text("OVA").tag("ova"); Text("电影").tag("movie"); Text("特别篇").tag("special") }
-                        else { Text("漫画").tag("manga"); Text("小说").tag("novels"); Text("短篇").tag("oneshots"); Text("同人志").tag("doujin"); Text("韩漫").tag("manhwa"); Text("华语漫画").tag("manhua") }
-                    } }
+                        TQFilterChip(title:"榜单",value:["":"评分榜", "bypopularity":"人气榜", "favorite":"收藏榜", "airing":"正在播出", "upcoming":"即将播出", "tv":"TV", "ova":"OVA", "movie":"电影", "special":"特别篇", "manga":"漫画", "novels":"小说", "oneshots":"短篇", "doujin":"同人志", "manhwa":"韩漫", "manhua":"华语漫画"][provider.sort] ?? provider.sort,isActive:provider.sort != "") { Picker("榜单",selection:$provider.sort) {
+                            Text("评分榜").tag(""); Text("人气榜").tag("bypopularity"); Text("收藏榜").tag("favorite")
+                            if kind != .manga { Text("正在播出").tag("airing"); Text("即将播出").tag("upcoming"); Text("TV").tag("tv"); Text("OVA").tag("ova"); Text("电影").tag("movie"); Text("特别篇").tag("special") }
+                            else { Text("漫画").tag("manga"); Text("小说").tag("novels"); Text("短篇").tag("oneshots"); Text("同人志").tag("doujin"); Text("韩漫").tag("manhwa"); Text("华语漫画").tag("manhua") }
+                        } }
                     }
                     if kind != .manga { providerYearAndSeason }
                 }.disabled(!submittedQuery.isEmpty)
@@ -877,17 +1076,13 @@ struct CatalogBrowserView: View {
                         else { Text("相关程度").tag(""); Text("收藏人数").tag("heat"); Text("排名").tag("rank"); Text("评分").tag("score") }
                     } }
                 }
-                if catalog == .bangumi {
-                    if kind != .manga { providerSeason.disabled(provider.year == 0) }
-                    Button(provider.genre.isEmpty ? "题材标签" : provider.genre) { editingGenre = true }.frame(minHeight:44).popover(isPresented:$editingGenre) { TextField("题材标签",text:$provider.genre).textFieldStyle(.roundedBorder).padding().frame(minWidth:220) }
-                    TQFilterChip(title:"最低评分",value:String(provider.minimumScore * 10) + " 分以上",isActive:provider.minimumScore != 0) { Picker("最低评分",selection:$provider.minimumScore) { Text("不限评分").tag(0); ForEach(5...9,id:\.self) { Text("\($0 * 10) 分以上").tag($0) } } }
-                } else {
+                if catalog == .trakt {
                     TQFilterChip(title:"题材",value:["":"全部题材", "action":"动作", "adventure":"冒险", "animation":"动画", "comedy":"喜剧", "crime":"犯罪", "documentary":"纪录", "drama":"剧情", "fantasy":"奇幻", "science-fiction":"科幻", "mystery":"悬疑", "romance":"爱情", "thriller":"惊悚"][provider.genre] ?? provider.genre,isActive:provider.genre != "") { Picker("题材",selection:$provider.genre) {
                         Text("全部题材").tag(""); Text("动作").tag("action"); Text("冒险").tag("adventure"); Text("动画").tag("animation"); Text("喜剧").tag("comedy"); Text("犯罪").tag("crime"); Text("纪录").tag("documentary"); Text("剧情").tag("drama"); Text("奇幻").tag("fantasy"); Text("科幻").tag("science-fiction"); Text("悬疑").tag("mystery"); Text("爱情").tag("romance"); Text("惊悚").tag("thriller")
                     } }
                 }
             }
-            if provider != ProviderFilters() { Button("重置筛选") { provider = ProviderFilters() }.frame(minHeight:44) }
+            if provider != ProviderFilters() { Button("重置筛选") { provider = ProviderFilters() }.font(.subheadline).frame(minHeight:44) }
         }.pickerStyle(.menu)
         .onChange(of:provider.year) { _,year in
             guard catalog == .mal else { return }

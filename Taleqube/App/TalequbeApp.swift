@@ -48,7 +48,7 @@ struct TalequbeApp: App {
                     }
                 } else {
                     ZStack {
-                        WorkspaceBackdrop()
+                        Color(.systemBackground).ignoresSafeArea()
                         VStack(spacing: 12) {
                             Image("BrandMark").resizable().scaledToFit().frame(width:88,height:88).accessibilityHidden(true)
                             Text("Taleqube").font(.system(.title2,design:.rounded).bold())

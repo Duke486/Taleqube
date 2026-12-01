@@ -59,13 +59,14 @@ struct MediaHero: View {
     var compact = false
     var immersive = false
     var topBleed: CGFloat = 0
+    var detailCTA: String? = nil
     var theme: ArtworkTheme? = nil
     var editTitle: (() -> Void)? = nil
     var findTitle: (() -> Void)? = nil
     var titleBusy = false
     @State private var heroWidth: CGFloat = 440
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.tqLayoutTier) private var tier
     @State private var palette = ArtworkPalette.neutral
     private var banner: String { backdrop.isEmpty ? (work.backdrop ?? "") : backdrop }
     private var colorSource: String { banner.isEmpty ? work.image : banner }
@@ -87,33 +88,42 @@ struct MediaHero: View {
     }
     private var layeredHero: some View {
         let phoneBook = UIDevice.current.userInterfaceIdiom == .phone && work.kind == .manga
-        let coverWidth: CGFloat = phoneBook ? min(144,max(120,heroWidth * 0.34)) : (UIDevice.current.userInterfaceIdiom == .phone ? (heroWidth < 390 ? 88 : 104) : (heroWidth < 360 ? 104 : 120) * (work.kind == .manga ? 1.4 : 1.2))
+        let coverWidth: CGFloat = phoneBook ? min(144,max(120,heroWidth * 0.34)) : (UIDevice.current.userInterfaceIdiom == .phone ? (heroWidth < 390 ? 92 : 104) : (heroWidth < 360 ? 104 : 120) * (work.kind == .manga ? 1.35 : 1.18))
         let coverHeight = coverWidth * 1.5
-        let coverOverlap = coverHeight * (phoneBook ? 0.30 : 0.5)
-        let edge = work.kind == .manga ? (banner.isEmpty ? min(160,max(130,heroWidth * 0.24)) : min(220,max(160,heroWidth * 0.35))) : min(300,max(180,heroWidth * 0.5))
-        return VStack(alignment:.leading,spacing:16) {
-        HStack(alignment:.top,spacing:16) {
+        let coverOverlap = coverHeight * (phoneBook ? 0.32 : 0.48)
+        let baseEdge = work.kind == .manga ? (banner.isEmpty ? min(180,max(148,heroWidth * 0.28)) : min(240,max(180,heroWidth * 0.38))) : min(330,max(220,heroWidth * 0.50))
+        let edge = baseEdge + topBleed
+        return HStack(alignment:.top,spacing:16) {
             Poster(work:work).frame(width:coverWidth,height:coverHeight)
-                .shadow(color:.black.opacity(scheme == .dark ? 0.4 : 0.18),radius:10,y:6)
+                .shadow(color:.black.opacity(scheme == .dark ? 0.42 : 0.18),radius:14,y:8)
             heroTitle
-                // Keep wrapped titles below the artwork and its controls.
-                .padding(.top,coverOverlap + 8)
+                // Keep wrapped titles below the artwork and its floating navigation bar.
+                .padding(.top,coverOverlap + 10)
                 .frame(maxWidth:.infinity,alignment:.leading)
         }
-        }
-        .padding(.horizontal,ShelfLayout.pageInset)
-        .padding(.top,edge - coverOverlap)
+        .padding(.horizontal,TQ.Spacing.sheetInset)
+        .padding(.top,max(64 + topBleed,edge - coverOverlap))
         .frame(maxWidth:.infinity,alignment:.leading)
         .background(alignment:.top) {
             GeometryReader { geometry in
-                CachedArtwork(address:colorSource,topBlurExtension:topBleed,
-                              fullyBlurred:work.kind == .manga && banner.isEmpty,cacheOwner:work.id,retention:.preferred)
-                    .frame(width:geometry.size.width,height:edge + topBleed)
-                    .overlay(alignment:.bottom) {
-                        LinearGradient(colors:[.clear,theme?.canvas.color ?? Color(.systemBackground)],startPoint:.top,endPoint:.bottom)
-                            .frame(height:edge * 0.4)
+                ZStack(alignment:.top) {
+                    CachedArtwork(address:colorSource,
+                                  fullyBlurred:work.kind == .manga && banner.isEmpty,cacheOwner:work.id,retention:.preferred)
+                        .frame(width:geometry.size.width,height:edge)
+                        .clipped()
+                    LinearGradient(colors:[.black.opacity(0.28),.clear],startPoint:.top,endPoint:.bottom)
+                        .frame(height:min(92,edge * 0.45))
+                    VStack(spacing:0) {
+                        Spacer(minLength:0)
+                        LinearGradient(stops:[
+                            .init(color:.clear,location:0),
+                            .init(color:(theme?.canvas.color ?? Color(.systemBackground)).opacity(0.75),location:0.65),
+                            .init(color:theme?.canvas.color ?? Color(.systemBackground),location:1)
+                        ],startPoint:.top,endPoint:.bottom)
+                        .frame(height:edge * 0.48)
                     }
-                .offset(y:-topBleed)
+                    .frame(height:edge)
+                }
             }.allowsHitTesting(false).accessibilityHidden(true)
         }
         .onGeometryChange(for:CGFloat.self,of:{ $0.size.width },action:{ heroWidth = $0 })
@@ -121,27 +131,39 @@ struct MediaHero: View {
     private var compactHero: some View {
         GeometryReader { geometry in
             let phone = UIDevice.current.userInterfaceIdiom == .phone
-            let coverWidth: CGFloat = phone ? 100 : 120
+            let coverWidth: CGFloat = phone ? 96 : 120
             ZStack(alignment:.bottomLeading) {
-                CachedArtwork(address:colorSource,topBlurExtension:phone && !reduceTransparency ? 0 : nil,
-                              cacheOwner:work.id,retention:.preferred)
+                CachedArtwork(address:colorSource,cacheOwner:work.id,retention:.preferred)
                     .frame(width:geometry.size.width,height:geometry.size.height)
-                    .overlay(alignment:.top) {
-                        if phone {
-                            LinearGradient(colors:[Color(.systemBackground),.clear],startPoint:.top,endPoint:.bottom)
-                                .frame(height:24).allowsHitTesting(false).accessibilityHidden(true)
-                        }
-                    }
                     .clipped()
+                VStack(spacing:0) {
+                    LinearGradient(colors:[.black.opacity(0.34),.clear],startPoint:.top,endPoint:.bottom)
+                        .frame(height:phone ? 104 : 88)
+                    Spacer(minLength:0)
+                }
+                .allowsHitTesting(false).accessibilityHidden(true)
                 LinearGradient(stops:[
-                    .init(color:.clear,location:0.36),
-                    .init(color:Color(.systemBackground).opacity(0.85),location:0.82),
+                    .init(color:.clear,location:0.28),
+                    .init(color:Color(.systemBackground).opacity(0.78),location:0.78),
                     .init(color:Color(.systemBackground),location:1)
                 ],startPoint:.top,endPoint:.bottom)
-                HStack(alignment:.bottom,spacing:16) {
-                    Poster(work:work).frame(width:coverWidth,height:coverWidth * 1.5)
-                    heroTitle.frame(maxWidth:.infinity,alignment:.leading)
-                }.padding(.horizontal,24).padding(.bottom,72)
+                .allowsHitTesting(false).accessibilityHidden(true)
+                VStack(alignment:.leading,spacing:14) {
+                    HStack(alignment:.bottom,spacing:16) {
+                        Poster(work:work).frame(width:coverWidth,height:coverWidth * 1.5)
+                            .shadow(color:.black.opacity(scheme == .dark ? 0.38 : 0.16),radius:12,y:6)
+                        heroTitle.frame(maxWidth:.infinity,alignment:.leading)
+                    }
+                    if let detailCTA {
+                        Label(detailCTA,systemImage:"play.rectangle.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal,14).padding(.vertical,9)
+                            .tqGlass(.control,interactive:false)
+                    }
+                }
+                .padding(.horizontal,tier.inset)
+                .padding(.bottom,18)
             }
         }
     }
@@ -165,7 +187,7 @@ struct MediaHero: View {
                     heroTitle.frame(minWidth:140,maxWidth:.infinity,alignment:.leading)
                 }
                 VStack(alignment:.leading,spacing:12) { heroCover; heroTitle }
-            }.padding(ShelfLayout.pageInset)
+            }.padding(TQ.Spacing.sheetInset)
                 .padding(.top,banner.isEmpty ? 16 : 100)
         }.frame(minHeight:banner.isEmpty ? 200 : 300).clipped()
 
@@ -176,21 +198,29 @@ struct MediaHero: View {
     private var heroTitle: some View {
         VStack(alignment:.leading,spacing:8) {
             let phone = UIDevice.current.userInterfaceIdiom == .phone
-            let layout = phone ? AnyLayout(VStackLayout(alignment:.leading,spacing:4)) : AnyLayout(HStackLayout(alignment:.firstTextBaseline,spacing:8))
+            let layout = phone ? AnyLayout(VStackLayout(alignment:.leading,spacing:6)) : AnyLayout(HStackLayout(alignment:.firstTextBaseline,spacing:10))
             layout {
-                Text(work.title).font(compact ? (phone ? Font.title.bold() : Font.largeTitle.bold()) : (phone ? Font.title2.bold() : Font.title.bold()))
+                Text(work.title).font(compact ? (phone ? Font.title2.bold() : Font.largeTitle.bold()) : (phone ? Font.title2.bold() : Font.title.bold()))
                     .lineLimit(compact ? 2 : nil).fixedSize(horizontal:false,vertical:true)
                 if editTitle != nil || findTitle != nil {
-                    GlassEffectContainer(spacing:8) {
-                        HStack(spacing:0) {
-                            if let editTitle { Button(action:editTitle) { Image(systemName:"pencil").frame(width:44,height:44) }.accessibilityLabel("编辑中文名") }
-                            if let findTitle {
-                                Button(action:findTitle) {
-                                    Group { if titleBusy { ProgressView() } else { Image(systemName:"sparkles") } }.frame(width:44,height:44)
-                                }.disabled(titleBusy).accessibilityLabel("AI 查找中文名")
-                            }
-                        }.buttonStyle(.plain).tqGlass()
+                    HStack(spacing:2) {
+                        if let editTitle {
+                            Button(action:editTitle) {
+                                Image(systemName:"pencil").font(.subheadline.weight(.medium)).frame(width:36,height:32)
+                            }.accessibilityLabel("编辑中文名")
+                        }
+                        if let findTitle {
+                            Button(action:findTitle) {
+                                Group { if titleBusy { ProgressView().controlSize(.mini) } else { Image(systemName:"sparkles").font(.subheadline.weight(.medium)) } }
+                                    .frame(width:36,height:32)
+                            }.disabled(titleBusy).accessibilityLabel("AI 查找中文名")
+                        }
                     }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(theme?.secondary.color ?? Color.secondary)
+                    .padding(.horizontal,4)
+                    .background(theme?.raised.color ?? Color(.tertiarySystemFill),in:Capsule())
+                    .overlay { Capsule().strokeBorder((theme?.secondary.color ?? Color.secondary).opacity(0.16),lineWidth:0.5) }
                 }
             }
             if !work.original.isEmpty && work.original != work.title { Text(work.original).font(.caption).foregroundStyle(theme?.secondary.color ?? Color.secondary).lineLimit(compact ? 1 : 2) }
@@ -229,7 +259,7 @@ struct MediaBrowserTheme: ViewModifier {
 private enum MediaBrowserLayout {
     static let inset: CGFloat = 20
     static let contentWidth: CGFloat = 800
-    static let imageRadius: CGFloat = 16
+    static let imageRadius: CGFloat = TQ.Radius.still
 }
 
 private struct MediaBrowserPanel<Item: Identifiable, Page: View>: View where Item.ID == String {
@@ -277,22 +307,7 @@ private struct MediaBrowserPanel<Item: Identifiable, Page: View>: View where Ite
     }
 
     private var panel: some View {
-        VStack(spacing:0) {
-            HStack(spacing:16) {
-                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
-                Spacer(minLength:12)
-                Button { dismiss() } label: { Image(systemName:"xmark").frame(width:44,height:44) }.buttonStyle(.glass).buttonBorderShape(.circle).accessibilityLabel("完成")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(minWidth:44,minHeight:44)
-                    .keyboardShortcut(.cancelAction)
-            }
-            .padding(.horizontal,MediaBrowserLayout.inset)
-            .padding(.top,12)
-            .padding(.bottom,4)
-
-
-
+        Group {
             if items.isEmpty {
                 ContentUnavailableView("暂无内容",systemImage:"photo.on.rectangle")
                     .frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -305,7 +320,8 @@ private struct MediaBrowserPanel<Item: Identifiable, Page: View>: View where Ite
                                     if abs(number - index) <= 1 {
                                         page(item,geometry.size) { fullScreenImage = $0 }
                                             .environment(\.artworkTransition,imageTransition)
-                                            .padding(MediaBrowserLayout.inset)
+                                            .padding(.horizontal,MediaBrowserLayout.inset)
+                                            .padding(.vertical,12)
                                             .frame(maxWidth:MediaBrowserLayout.contentWidth,alignment:.leading)
                                             .frame(maxWidth:.infinity,alignment:.top)
                                     }
@@ -326,10 +342,26 @@ private struct MediaBrowserPanel<Item: Identifiable, Page: View>: View where Ite
                     .clipped()
                 }
             }
-
-
-
-            HStack(spacing:24) {
+        }
+        .safeAreaBar(edge:.top,spacing:0) {
+            ZStack {
+                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                HStack {
+                    Button { dismiss() } label: {
+                        Image(systemName:"xmark").font(.body.weight(.semibold)).padding(4)
+                    }
+                    .buttonStyle(.glass).buttonBorderShape(.circle)
+                    .accessibilityLabel("关闭")
+                    .keyboardShortcut(.cancelAction)
+                    Spacer()
+                }
+            }
+            .padding(.horizontal,MediaBrowserLayout.inset)
+            .padding(.top,12)
+            .padding(.bottom,6)
+        }
+        .safeAreaBar(edge:.bottom,spacing:0) {
+            HStack(spacing:20) {
                 Button { move(-1) } label: {
                     Image(systemName:"chevron.left").frame(width:44,height:44).contentShape(.rect)
                 }
@@ -338,7 +370,7 @@ private struct MediaBrowserPanel<Item: Identifiable, Page: View>: View where Ite
                 .keyboardShortcut(.leftArrow,modifiers:[])
                 Text("\(items.isEmpty ? 0 : index + 1) / \(items.count)")
                     .font(.subheadline.monospacedDigit()).foregroundStyle(theme?.secondary.color ?? .secondary)
-                    .frame(minWidth:72)
+                    .frame(minWidth:64)
                     .accessibilityLabel("共 \(items.count) 项，当前第 \(items.isEmpty ? 0 : index + 1) 项")
                 Button { move(1) } label: {
                     Image(systemName:"chevron.right").frame(width:44,height:44).contentShape(.rect)
@@ -347,20 +379,20 @@ private struct MediaBrowserPanel<Item: Identifiable, Page: View>: View where Ite
                 .accessibilityLabel(nextLabel)
                 .keyboardShortcut(.rightArrow,modifiers:[])
             }
+            .buttonStyle(.plain)
             .font(.body.weight(.medium)).padding(.horizontal,8).tqGlass()
             .frame(maxWidth:.infinity)
-            .padding(.vertical,8)
+            .padding(.vertical,10)
         }
-        .buttonStyle(.plain)
+        .scrollEdgeEffectStyle(.soft,for:.top)
+        .scrollEdgeEffectStyle(.soft,for:.bottom)
         .foregroundStyle(theme?.primary.color ?? .primary,theme?.secondary.color ?? .secondary)
         .frame(maxWidth:.infinity,maxHeight:.infinity)
-
-
     }
 
     private func move(_ offset: Int) {
         guard items.indices.contains(index + offset) else { return }
-        withAnimation(reduceMotion ? nil : .easeInOut(duration:0.25)) {
+        withAnimation(reduceMotion ? nil : .snappy(duration:0.25)) {
             selection = items[index + offset].id
         }
     }
@@ -417,26 +449,27 @@ private struct FullScreenArtwork: View {
     let caption: String
     var cacheOwner:String?
     @Environment(\.dismiss) private var dismiss
+    @State private var backdropOpacity: Double = 1
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
-            ZoomableArtwork(address:address,caption:caption,cacheOwner:cacheOwner)
+            Color.black.opacity(backdropOpacity).ignoresSafeArea()
+            ZoomableArtwork(address:address,caption:caption,cacheOwner:cacheOwner,backdropOpacity:$backdropOpacity)
                 .accessibilityLabel(caption)
-                .accessibilityHint("双指缩放，双击放大或还原")
+                .accessibilityHint("双指缩放，双击放大或还原，下拉关闭")
         }
-        .overlay(alignment:.topTrailing) {
+        .overlay(alignment:.topLeading) {
             Button { dismiss() } label: {
-                Image(systemName:"xmark").font(.body.weight(.semibold))
-                    .frame(width:44,height:44)
+                Image(systemName:"xmark").font(.body.weight(.semibold)).padding(4)
             }
-            .buttonStyle(.glass)
+            .buttonStyle(.glass).buttonBorderShape(.circle)
+            .opacity(backdropOpacity)
             .accessibilityLabel("关闭全屏图片")
             .keyboardShortcut(.cancelAction)
             .padding(16)
         }
         .environment(\.colorScheme,.dark)
-        .presentationBackground(.black)
+        .presentationBackground(.clear)
     }
 }
 
@@ -444,45 +477,88 @@ private struct ZoomableArtwork: View {
     let address: String
     let caption: String
     var cacheOwner:String?
+    @Binding var backdropOpacity: Double
     @State private var scale: CGFloat = 1
     @GestureState private var magnification: CGFloat = 1
     @State private var offset: CGSize = .zero
     @GestureState private var drag: CGSize = .zero
+    @State private var dismissDrag: CGFloat = 0
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         GeometryReader { geometry in
             let zoom = min(4,max(1,scale * magnification))
+            let dismissProgress = min(1,max(0,dismissDrag / 220))
             CachedArtwork(address:address,fit:true,fullResolution:true,cacheOwner:cacheOwner,background:.clear)
-                .scaleEffect(zoom)
+                .scaleEffect(zoom * (1 - dismissProgress * 0.14))
                 .offset(x:clamp(offset.width + drag.width,limit:geometry.size.width * (zoom-1)/2),
-                        y:clamp(offset.height + drag.height,limit:geometry.size.height * (zoom-1)/2))
+                        y:scale <= 1 ? dismissDrag : clamp(offset.height + drag.height,limit:geometry.size.height * (zoom-1)/2))
                 .gesture(MagnifyGesture().updating($magnification) { value,state,_ in state = value.magnification }
-                    .onEnded { scale = min(4,max(1,scale * $0.magnification)); if scale == 1 { offset = .zero } })
-                .simultaneousGesture(DragGesture().updating($drag) { value,state,_ in if scale > 1 { state = value.translation } }
+                    .onEnded {
+                        let target = min(4,max(1,scale * $0.magnification))
+                        withAnimation(reduceMotion ? nil : .snappy(duration:0.22)) {
+                            scale = target
+                            if scale == 1 { offset = .zero }
+                        }
+                    })
+                .simultaneousGesture(DragGesture()
+                    .updating($drag) { value,state,_ in if scale > 1 { state = value.translation } }
+                    .onChanged { value in
+                        guard scale <= 1 else { return }
+                        let vertical = max(0,value.translation.height)
+                        dismissDrag = vertical
+                        backdropOpacity = 1 - min(1,vertical / 260) * 0.65
+                    }
                     .onEnded { value in
                         if scale <= 1 {
-                            if value.translation.height > 100 && abs(value.translation.height) > abs(value.translation.width) * 1.5 { dismiss() }
+                            if value.translation.height > 100 && abs(value.translation.height) > abs(value.translation.width) * 1.3 {
+                                dismiss()
+                            } else {
+                                withAnimation(reduceMotion ? nil : .interactiveSpring(response:0.3,dampingFraction:0.82)) {
+                                    dismissDrag = 0
+                                    backdropOpacity = 1
+                                }
+                            }
                             return
                         }
                         offset = CGSize(width:clamp(offset.width + value.translation.width,limit:geometry.size.width * (scale-1)/2),
                                         height:clamp(offset.height + value.translation.height,limit:geometry.size.height * (scale-1)/2))
                     })
-                .onTapGesture(count:2) { withAnimation { scale = scale > 1 ? 1 : 2; offset = .zero } }
+                .onTapGesture(count:2) {
+                    withAnimation(reduceMotion ? nil : .snappy(duration:0.25)) {
+                        scale = scale > 1 ? 1 : 2
+                        offset = .zero
+                    }
+                }
                 .clipped()
         }
         .overlay(alignment:.bottom) {
             VStack(spacing:8) {
-                Text(caption).font(.footnote).foregroundStyle(.white.opacity(0.8))
-                HStack {
-                Button { scale = max(1,scale - 0.5); if scale == 1 { offset = .zero } } label: { Image(systemName:"minus.magnifyingglass") }
-                    .accessibilityLabel("缩小图片").disabled(scale <= 1)
-                Button("还原") { scale = 1; offset = .zero }
-                Button { scale = min(4,scale + 0.5) } label: { Image(systemName:"plus.magnifyingglass") }
-                    .accessibilityLabel("放大图片").disabled(scale >= 4)
-            }.buttonStyle(.borderless).padding(8).tqGlass(.media)
-            }.padding(20)
+                if !caption.isEmpty {
+                    Text(caption).font(.footnote).foregroundStyle(.white.opacity(0.8))
+                }
+                HStack(spacing:12) {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .snappy(duration:0.22)) {
+                            scale = max(1,scale - 0.5)
+                            if scale == 1 { offset = .zero }
+                        }
+                    } label: { Image(systemName:"minus.magnifyingglass").frame(width:36,height:36) }
+                        .accessibilityLabel("缩小图片").disabled(scale <= 1)
+                    Button("还原") {
+                        withAnimation(reduceMotion ? nil : .snappy(duration:0.22)) {
+                            scale = 1; offset = .zero
+                        }
+                    }.font(.subheadline.weight(.medium)).padding(.horizontal,6)
+                    Button {
+                        withAnimation(reduceMotion ? nil : .snappy(duration:0.22)) {
+                            scale = min(4,scale + 0.5)
+                        }
+                    } label: { Image(systemName:"plus.magnifyingglass").frame(width:36,height:36) }
+                        .accessibilityLabel("放大图片").disabled(scale >= 4)
+                }.buttonStyle(.borderless).padding(.horizontal,8).padding(.vertical,4).tqGlass(.media)
+            }.opacity(backdropOpacity).padding(20)
         }
-
     }
     private func clamp(_ value:CGFloat,limit:CGFloat) -> CGFloat { min(limit,max(-limit,value)) }
 }
@@ -499,6 +575,9 @@ struct EpisodeStrip: View {
     @AppStorage(UIDevice.current.userInterfaceIdiom == .phone ? "shelf.phoneEpisodeWidth" : "shelf.episodeWidth")
     private var preferredWidth: Double = UIDevice.current.userInterfaceIdiom == .phone ? 190 : 220
     @GestureState private var pinch: CGFloat = 1
+    @State private var isPinching = false
+    @State private var suppressTapUntil = Date.distantPast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var cardWidth: CGFloat {
         let desired = min(440,max(120,preferredWidth * pinch))
         guard width > 0 else { return desired }
@@ -510,10 +589,13 @@ struct EpisodeStrip: View {
         ScrollView(.horizontal) {
             LazyHStack(alignment:.top,spacing:14) {
                 ForEach(Array(episodes.enumerated()),id:\.element.id) { index,episode in
-                    Button { select(episode) } label: {
+                    Button {
+                        guard !isPinching, pinch == 1, Date() >= suppressTapUntil else { return }
+                        select(episode)
+                    } label: {
                         VStack(alignment:.leading,spacing:6) {
                             if window.contains(index) {
-                                CachedArtwork(address:episode.image,cacheOwner:cacheOwner).frame(width:cardWidth,height:cardWidth * 9 / 16).clipShape(.rect(cornerRadius:14))
+                                CachedArtwork(address:episode.image,cacheOwner:cacheOwner).frame(width:cardWidth,height:cardWidth * 9 / 16).clipShape(.rect(cornerRadius:TQ.Radius.still))
                                 Text("第 \(episode.number) 集").font(.caption).foregroundStyle(.secondary)
                                 Text(episode.title).font(.subheadline.weight(.semibold)).lineLimit(2).foregroundStyle(.primary)
                                 Text(MediaLanguage.plainText(episode.overview)).font(.footnote).lineLimit(3).foregroundStyle(.secondary)
@@ -525,7 +607,10 @@ struct EpisodeStrip: View {
                     }.buttonStyle(.plain).hoverEffect(.highlight)
                         .overlay(alignment:.topTrailing) {
                             if let play, window.contains(index) {
-                                Button { play(episode) } label: {
+                                Button {
+                                    guard !isPinching, pinch == 1, Date() >= suppressTapUntil else { return }
+                                    play(episode)
+                                } label: {
                                     Image(systemName:"play.fill").font(.system(size:14,weight:.semibold)).frame(width:36,height:36)
                                         .tqGlass(.media,in:Circle(),tint:.black.opacity(0.35))
                                         .frame(width:44,height:44).contentShape(.rect)
@@ -538,10 +623,31 @@ struct EpisodeStrip: View {
                         .matchedTransitionSource(id:episode.id,in:transitionNamespace)
                         .accessibilityLabel("第 \(episode.number) 集，\(episode.title)")
                 }
-            }.padding(.bottom,20).scrollTargetLayout()
+            }.padding(.bottom,20).scrollTargetLayout().singleFingerScrollPan()
         }
-        .simultaneousGesture(MagnifyGesture().updating($pinch) { value,state,_ in state = value.magnification }
-            .onEnded { preferredWidth = min(440,max(120,preferredWidth * $0.magnification)) })
+        .scrollDisabled(isPinching)
+        .highPriorityGesture(MagnifyGesture()
+            .updating($pinch) { value,state,transaction in
+                transaction.disablesAnimations = true
+                state = value.magnification
+            }
+            .onChanged { _ in
+                if !isPinching { isPinching = true }
+                suppressTapUntil = Date().addingTimeInterval(0.45)
+            }
+            .onEnded { value in
+                isPinching = false
+                suppressTapUntil = Date().addingTimeInterval(0.35)
+                withAnimation(reduceMotion ? nil : .snappy(duration:0.22)) {
+                    preferredWidth = min(440,max(120,preferredWidth * value.magnification))
+                }
+            })
+        .onChange(of:pinch == 1) { _,ended in
+            if ended && isPinching {
+                isPinching = false
+                suppressTapUntil = Date().addingTimeInterval(0.35)
+            }
+        }
         #if targetEnvironment(macCatalyst)
         .safeAreaBar(edge:.top,alignment:.trailing,spacing:0) {
             ControlGroup {
@@ -598,8 +704,8 @@ struct EpisodeGallery: View {
                 if UIDevice.current.userInterfaceIdiom != .phone { Spacer(minLength:0) }
                 if let play {
                     Button { play(episode) } label: {
-                        Label("在 Infuse 中打开",systemImage:"play.fill").foregroundStyle((theme?.accent.luminance ?? 0) > 0.179 ? Color.black : Color.white).font(.headline).padding(.horizontal,20).frame(maxWidth:UIDevice.current.userInterfaceIdiom == .phone ? .infinity : nil,minHeight:52)
-                    }.buttonStyle(.glassProminent).fixedSize(horizontal:UIDevice.current.userInterfaceIdiom != .phone,vertical:true)
+                        Label("在 Infuse 中打开",systemImage:"play.fill").foregroundStyle((theme?.accent.luminance ?? 0) > 0.179 ? Color.black : Color.white).font(.headline).padding(.horizontal,20).frame(maxWidth:UIDevice.current.userInterfaceIdiom == .phone ? .infinity : nil,minHeight:48)
+                    }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).fixedSize(horizontal:UIDevice.current.userInterfaceIdiom != .phone,vertical:true)
                 }
                 }
                 Text(episode.overview.isEmpty ? "暂无简介" : MediaLanguage.plainText(episode.overview))

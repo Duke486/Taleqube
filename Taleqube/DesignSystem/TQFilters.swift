@@ -56,13 +56,14 @@ struct TQFilterChip<MenuContent: View>: View {
     var body: some View {
         Menu { menu().pickerStyle(.inline) } label: {
             HStack(spacing: 4) {
-                if let platform { TQPlatformMark(platform:platform) }
+                if let platform { TQPlatformMark(platform: platform) }
                 Text(isActive || alwaysShowsValue ? value : title)
                 Image(systemName: "chevron.down").font(.caption2)
             }
             .font(.subheadline.weight(isActive ? .semibold : .regular))
+            .foregroundStyle(isActive ? Color.accentColor : .primary)
             .padding(.horizontal, 14).frame(minHeight: 36)
-            .tqGlass(interactive:false,tint: isActive ? Color(red: 0.74, green: 0.70, blue: 1).opacity(scheme == .dark ? 0.22 : 0.35) : nil)
+            .tqGlass(interactive: true, tint: isActive ? Color.accentColor.opacity(scheme == .dark ? 0.24 : 0.14) : nil)
             .frame(minHeight: 44).contentShape(.rect)
         }
         .accessibilityLabel(title + "，" + value).accessibilityHint("轻点两下更改")
@@ -77,23 +78,28 @@ struct TQInlineSearchField: View {
     @FocusState private var localFocus: Bool
 
     var body: some View {
-        HStack(spacing:8) {
-            Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
-            TextField(prompt,text:$query).focused(focus ?? $localFocus).submitLabel(.search)
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField(prompt, text: $query).focused(focus ?? $localFocus).submitLabel(.search)
                 .onSubmit { submit(); if focus == nil { localFocus = false } }
                 .accessibilityLabel(prompt)
-                .frame(minHeight:44)
+                .frame(minHeight: 44)
             if !query.isEmpty {
                 Button { query = "" } label: {
-                    Image(systemName:"xmark.circle.fill").frame(width:44,height:44)
-                }.accessibilityLabel("清除搜索")
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary).frame(width: 44, height: 44)
+                }.buttonStyle(.plain).accessibilityLabel("清除搜索")
             }
-        }.padding(.leading,16).frame(minHeight:44).tqGlass()
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, query.isEmpty ? 12 : 4)
+        .frame(minHeight: 44)
+        .tqGlass(interactive: true)
     }
 }
 
 /// UIKit's top tabs disappear while its integrated toolbar search is editing.
-/// Keep the search field below that shared bar when the sidebar is collapsed.
+/// In `.regular` (collapsed sidebar with top tabs), pages render `TQInlineSearchField`
+/// directly in their scroll header instead of attaching a sticky bar under large titles.
 struct TQPageSearch: ViewModifier {
     @Environment(\.tqLayoutTier) private var tier
     @Binding var query: String
@@ -103,13 +109,10 @@ struct TQPageSearch: ViewModifier {
 
     func body(content: Content) -> some View {
         if tier == .regular {
-            VStack(alignment:.leading, spacing:8) {
-                TQInlineSearchField(query:$query,prompt:prompt,focus:focus,submit:submit).tqPageInset()
-                content
-            }
+            content
         } else {
-            content.searchable(text:$query,placement:.toolbar,prompt:Text(prompt))
-                .searchFocused(focus).onSubmit(of:.search,submit)
+            content.searchable(text: $query, placement: .toolbar, prompt: Text(prompt))
+                .searchFocused(focus).onSubmit(of: .search, submit)
                 .searchPresentationToolbarBehavior(.avoidHidingContent)
         }
     }

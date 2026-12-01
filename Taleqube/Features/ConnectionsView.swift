@@ -324,8 +324,12 @@ struct ConnectionsView: View {
     }
     private func callbackRow(_ address:String) -> some View {
         LabeledContent("回调地址") {
-            Text(address).font(.footnote.monospaced()).textSelection(.enabled)
-            TQIconButton(systemImage:"doc.on.doc",label:"复制回调地址") { UIPasteboard.general.string = address }
+            HStack(spacing:8) {
+                Text(address).font(.footnote.monospaced()).textSelection(.enabled)
+                Button { UIPasteboard.general.string = address } label: {
+                    Image(systemName:"doc.on.doc").frame(width:36,height:36).contentShape(.rect)
+                }.buttonStyle(.borderless).accessibilityLabel("复制回调地址")
+            }
         }
     }
     @State private var revealedKeys: Set<String> = []
@@ -336,9 +340,11 @@ struct ConnectionsView: View {
                         HStack {
                             if revealedKeys.contains(service) { TextField("API Key",text:value("\(service).key")).plainTextInput() }
                             else { SecureField("API Key",text:value("\(service).key")).plainTextInput() }
-                            TQIconButton(systemImage:revealedKeys.contains(service) ? "eye.slash" : "eye",label:"切换 API Key 可见性") {
+                            Button {
                                 if !revealedKeys.insert(service).inserted { revealedKeys.remove(service) }
-                            }
+                            } label: {
+                                Image(systemName:revealedKeys.contains(service) ? "eye.slash" : "eye").frame(width:36,height:36).contentShape(.rect)
+                            }.buttonStyle(.borderless).accessibilityLabel("切换 API Key 可见性")
                         }
                     }
                 }
@@ -357,11 +363,11 @@ struct ConnectionsView: View {
                             exportDocument = LibraryDocument(data:try await tracker.exportApplicationDataAsync(credentials:credentials,password:archivePassword)); exportFile = true
                         } catch { self.error = error.localizedDescription }
                     }
-                }.buttonStyle(.glassProminent).disabled(exportingArchive || importingArchive)
+                }.disabled(exportingArchive || importingArchive)
                 Text("包含资料库、评分进度、关联、同步队列、译文、观看记录、平台片单、偏好设置、诊断与账号密钥。设置备份密码后加密整个文件；不设密码时包含明文密钥。图片按需重新缓存。").font(.caption).foregroundStyle(.secondary)
             }
             Section("导入") {
-                Button(readingArchive ? "正在读取备份…" : importingArchive ? "正在导入…" : "导入应用数据") { importFile = true }.buttonStyle(.glass).disabled(importingArchive || readingArchive)
+                Button(readingArchive ? "正在读取备份…" : importingArchive ? "正在导入…" : "导入应用数据") { importFile = true }.disabled(importingArchive || readingArchive)
 
                 if readingArchive { ProgressView("正在读取并检查备份…") }
             }
@@ -561,10 +567,17 @@ struct TraktDeviceLoginView:View {
             Form {
                 if let code {
                     Section("Trakt 授权码") {
-                        Text(code.user_code).font(.system(size:40,weight:.bold,design:.monospaced)).tracking(4).textSelection(.enabled).frame(maxWidth:.infinity).tqCard()
-                        Button("复制授权码",systemImage:"doc.on.doc") { UIPasteboard.general.string = code.user_code }.buttonStyle(.glass)
-                        Link("打开 Trakt 授权网页",destination:code.verification_url).buttonStyle(.glassProminent)
+                        Text(code.user_code)
+                            .font(.system(size:36,weight:.bold,design:.monospaced)).tracking(4)
+                            .textSelection(.enabled)
+                            .frame(maxWidth:.infinity,alignment:.center)
+                            .padding(.vertical,10)
+                        Button("复制授权码",systemImage:"doc.on.doc") { UIPasteboard.general.string = code.user_code }
+                        Link(destination:code.verification_url) {
+                            Label("打开 Trakt 授权网页",systemImage:"safari")
+                        }
                         Text("在网页输入授权码并允许访问，完成后返回 Taleqube。授权成功后此窗口会自动关闭。")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
                 if error.isEmpty {

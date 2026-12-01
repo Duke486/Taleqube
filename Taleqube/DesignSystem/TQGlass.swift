@@ -5,7 +5,6 @@ extension EnvironmentValues { @Entry var tqOpaqueGlassPreview = false }
 enum TQGlassRole { case control, media, prominent }
 
 private struct TQGlass<S: Shape>: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.tqOpaqueGlassPreview) private var opaquePreview
     let role: TQGlassRole
     let interactive: Bool
@@ -13,7 +12,7 @@ private struct TQGlass<S: Shape>: ViewModifier {
     let tint: Color?
 
     func body(content: Content) -> some View {
-        if reduceTransparency || opaquePreview {
+        if opaquePreview {
             let fill: Color = switch role {
             case .control: Color(.secondarySystemBackground)
             case .media: Color.black.opacity(0.55)

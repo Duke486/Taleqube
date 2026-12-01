@@ -20,10 +20,13 @@ struct TQStatusPill: View {
     var body: some View {
         let appearance = StatusAppearance(status)
         let ink = appearance.ink(dark: scheme == .dark)
-        Text(compact ? label : status).font(.caption.weight(.semibold)).lineLimit(1)
-            .padding(.horizontal,8).padding(.vertical,4).foregroundStyle(ink)
-            .background(appearance.fill(dark:scheme == .dark),in:Capsule())
-            .overlay { Capsule().strokeBorder(ink.opacity(0.18),lineWidth:0.5) }
+        Text(compact ? label : status)
+            .font((compact ? Font.caption2 : Font.caption).weight(.semibold)).lineLimit(1)
+            .padding(.horizontal, compact ? 7 : 8).padding(.vertical, compact ? 3 : 4)
+            .frame(minHeight: compact ? 20 : nil)
+            .foregroundStyle(ink)
+            .background(appearance.fill(dark: scheme == .dark), in: Capsule())
+            .overlay { Capsule().strokeBorder(ink.opacity(0.18), lineWidth: 0.5) }
             .accessibilityLabel(status)
     }
 }
@@ -32,11 +35,12 @@ struct TQScoreBadge: View {
     let score: Double
     let label: String
     var body: some View {
-        Label(score.formatted(.number.precision(.fractionLength(0...1))), systemImage:"star.fill")
-            .font(.caption.bold()).monospacedDigit().foregroundStyle(.white)
-            .padding(.horizontal,8).padding(.vertical,4)
-            .background(.black.opacity(0.86),in:Capsule())
-            .overlay { Capsule().strokeBorder(.white.opacity(0.25),lineWidth:0.5) }
+        Label(score.formatted(.number.precision(.fractionLength(0...1))), systemImage: "star.fill")
+            .font(.caption2.bold()).monospacedDigit().foregroundStyle(.white)
+            .padding(.horizontal, 7).padding(.vertical, 3)
+            .frame(minHeight: 20)
+            .background(.black.opacity(0.78), in: Capsule())
+            .overlay { Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.5) }
             .accessibilityLabel(label)
     }
 }

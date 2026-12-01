@@ -7,8 +7,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		2174722EA8A641B4EFAF02A6 /* Taleqube/Features/MediaDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B49BA2B830E36DC44B4BFFD /* Taleqube/Features/MediaDetailView.swift */; };
-		43F941FD23E77843EA76AFB2 /* Taleqube/Features/BrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C228C71092B3C8CFF9590CF /* Taleqube/Features/BrowserView.swift */; };
 		792452818937FD5726069BC6 /* Taleqube/Core/Authentication.swift in Sources */ = {isa = PBXBuildFile; fileRef = A82DE5891177D7AE983ABE6B /* Taleqube/Core/Authentication.swift */; };
 		AC1000000000000000000001 /* Taleqube/Resources/AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = AC1000000000000000000002 /* Taleqube/Resources/AppIcon.icon */; };
 		B73C77DE46C0D12612E383CB /* Taleqube/Core/AniListAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 932381B485B70A928B1206FB /* Taleqube/Core/AniListAPI.swift */; };
@@ -28,7 +26,6 @@
 		BB00000000000000000000C9 /* Taleqube/DesignSystem/TQBadges.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000000C9 /* Taleqube/DesignSystem/TQBadges.swift */; };
 		BB0000000000000000000066 /* Taleqube/DesignSystem/TQScoreField.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000066 /* Taleqube/DesignSystem/TQScoreField.swift */; };
 		BB0000000000000000000065 /* Taleqube/DesignSystem/TQGlass.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000065 /* Taleqube/DesignSystem/TQGlass.swift */; };
-		BB0000000000000000000064 /* Taleqube/DesignSystem/Legacy+Helpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000064 /* Taleqube/DesignSystem/Legacy+Helpers.swift */; };
 		BB0000000000000000000005 /* Taleqube/Features/WorkSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000005 /* Taleqube/Features/WorkSheet.swift */; };
 		BB0000000000000000000006 /* Taleqube/Features/ConnectionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000006 /* Taleqube/Features/ConnectionsView.swift */; };
 		BB0000000000000000000007 /* Taleqube/Core/MediaLanguage.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000007 /* Taleqube/Core/MediaLanguage.swift */; };
@@ -48,8 +45,6 @@
 		CF8A4D27E1C506A7C75A76BE /* Taleqube/Resources/Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3685E330EC5277A9DD5661C6 /* Taleqube/Resources/Assets.xcassets */; };
 		D6C85E4C8272A2315CF1926C /* Taleqube/Core/Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99934FC3CFB73C518AECC5BC /* Taleqube/Core/Models.swift */; };
 		DD2026103100000000000002 /* Tests/NavigationUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD2026103100000000000001 /* Tests/NavigationUITests.swift */; };
-		DED177365CEA969EE5115893 /* Taleqube/Features/WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00C6E6264842D9C1D501DC7C /* Taleqube/Features/WorkspaceView.swift */; };
-		E0B2571E3FA7045CCBAF7D28 /* Taleqube/Features/SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C14DCE168E910F37F723DA3 /* Taleqube/Features/SettingsView.swift */; };
 		EF2026110200000000000100 /* Taleqube/Core/LibraryDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF2026110200000000000000; };
 		EF2026110200000000000102 /* Taleqube/Core/LibraryArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF2026110200000000000002; };
 		CB2026110400000000000000 = {isa = PBXBuildFile; fileRef = CA2026110400000000000000; };
@@ -70,14 +65,10 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		00C6E6264842D9C1D501DC7C /* Taleqube/Features/WorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/Features/WorkspaceView.swift; sourceTree = "<group>"; };
 		025985BA108C8ACBAA93AC9B /* Taleqube/App/TalequbeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/App/TalequbeApp.swift; sourceTree = "<group>"; };
-		2C14DCE168E910F37F723DA3 /* Taleqube/Features/SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/Features/SettingsView.swift; sourceTree = "<group>"; };
 		3685E330EC5277A9DD5661C6 /* Taleqube/Resources/Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Taleqube/Resources/Assets.xcassets; sourceTree = "<group>"; };
-		6B49BA2B830E36DC44B4BFFD /* Taleqube/Features/MediaDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/Features/MediaDetailView.swift; sourceTree = "<group>"; };
 		7D1043473D55BFA90E8530D3 /* Taleqube.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = Taleqube.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		7E17258E052342FC2CE14C47 /* Taleqube/App/AppStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/App/AppStore.swift; sourceTree = "<group>"; };
-		8C228C71092B3C8CFF9590CF /* Taleqube/Features/BrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/Features/BrowserView.swift; sourceTree = "<group>"; };
 		932381B485B70A928B1206FB /* Taleqube/Core/AniListAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/Core/AniListAPI.swift; sourceTree = "<group>"; };
 		99934FC3CFB73C518AECC5BC /* Taleqube/Core/Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/Core/Models.swift; sourceTree = "<group>"; };
 		A82DE5891177D7AE983ABE6B /* Taleqube/Core/Authentication.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/Core/Authentication.swift; sourceTree = "<group>"; };
@@ -97,7 +88,6 @@
 		AA00000000000000000000C9 /* Taleqube/DesignSystem/TQBadges.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/DesignSystem/TQBadges.swift; sourceTree = "<group>"; };
 		AA0000000000000000000066 /* Taleqube/DesignSystem/TQScoreField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/DesignSystem/TQScoreField.swift; sourceTree = "<group>"; };
 		AA0000000000000000000065 /* Taleqube/DesignSystem/TQGlass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/DesignSystem/TQGlass.swift; sourceTree = "<group>"; };
-		AA0000000000000000000064 /* Taleqube/DesignSystem/Legacy+Helpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Taleqube/DesignSystem/Legacy+Helpers.swift"; sourceTree = "<group>"; };
 		AA0000000000000000000005 /* Taleqube/Features/WorkSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/Features/WorkSheet.swift; sourceTree = "<group>"; };
 		AA0000000000000000000006 /* Taleqube/Features/ConnectionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/Features/ConnectionsView.swift; sourceTree = "<group>"; };
 		AA0000000000000000000007 /* Taleqube/Core/MediaLanguage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/Core/MediaLanguage.swift; sourceTree = "<group>"; };
@@ -173,7 +163,6 @@
 				AA00000000000000000000C9 /* Taleqube/DesignSystem/TQBadges.swift */,
 				AA0000000000000000000066 /* Taleqube/DesignSystem/TQScoreField.swift */,
 				AA0000000000000000000065 /* Taleqube/DesignSystem/TQGlass.swift */,
-				AA0000000000000000000064 /* Taleqube/DesignSystem/Legacy+Helpers.swift */,
 				AA0000000000000000000002 /* Taleqube/Features/TrackingView.swift */,
 				AA0000000000000000000001 /* Taleqube/Core/Intelligence.swift */,
 				AA0000000000000000000000 /* Taleqube/Core/Tracking.swift */,
@@ -189,10 +178,6 @@
 				932381B485B70A928B1206FB /* Taleqube/Core/AniListAPI.swift */,
 				A82DE5891177D7AE983ABE6B /* Taleqube/Core/Authentication.swift */,
 				99934FC3CFB73C518AECC5BC /* Taleqube/Core/Models.swift */,
-				8C228C71092B3C8CFF9590CF /* Taleqube/Features/BrowserView.swift */,
-				6B49BA2B830E36DC44B4BFFD /* Taleqube/Features/MediaDetailView.swift */,
-				2C14DCE168E910F37F723DA3 /* Taleqube/Features/SettingsView.swift */,
-				00C6E6264842D9C1D501DC7C /* Taleqube/Features/WorkspaceView.swift */,
 				3685E330EC5277A9DD5661C6 /* Taleqube/Resources/Assets.xcassets */,
 				AC1000000000000000000002 /* Taleqube/Resources/AppIcon.icon */,
 				FBDC4F23F93125BBEEAE800C /* Products */,
@@ -323,7 +308,6 @@
 				BB00000000000000000000C9 /* Taleqube/DesignSystem/TQBadges.swift in Sources */,
 				BB0000000000000000000066 /* Taleqube/DesignSystem/TQScoreField.swift in Sources */,
 				BB0000000000000000000065 /* Taleqube/DesignSystem/TQGlass.swift in Sources */,
-				BB0000000000000000000064 /* Taleqube/DesignSystem/Legacy+Helpers.swift in Sources */,
 				BB0000000000000000000002 /* Taleqube/Features/TrackingView.swift in Sources */,
 				BB0000000000000000000001 /* Taleqube/Core/Intelligence.swift in Sources */,
 				BB0000000000000000000000 /* Taleqube/Core/Tracking.swift in Sources */,
@@ -339,10 +323,6 @@
 				B73C77DE46C0D12612E383CB /* Taleqube/Core/AniListAPI.swift in Sources */,
 				792452818937FD5726069BC6 /* Taleqube/Core/Authentication.swift in Sources */,
 				D6C85E4C8272A2315CF1926C /* Taleqube/Core/Models.swift in Sources */,
-				43F941FD23E77843EA76AFB2 /* Taleqube/Features/BrowserView.swift in Sources */,
-				2174722EA8A641B4EFAF02A6 /* Taleqube/Features/MediaDetailView.swift in Sources */,
-				E0B2571E3FA7045CCBAF7D28 /* Taleqube/Features/SettingsView.swift in Sources */,
-				DED177365CEA969EE5115893 /* Taleqube/Features/WorkspaceView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -373,12 +353,12 @@
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Taleqube/Resources/Taleqube-Mac.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 10;
+				CURRENT_PROJECT_VERSION = 11;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Taleqube/Resources/Info.plist;
-				MARKETING_VERSION = 1.0.9;
+				MARKETING_VERSION = 1.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.anishelf.personal;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -401,12 +381,12 @@
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Taleqube/Resources/Taleqube-Mac.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 10;
+				CURRENT_PROJECT_VERSION = 11;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Taleqube/Resources/Info.plist;
-				MARKETING_VERSION = 1.0.9;
+				MARKETING_VERSION = 1.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.anishelf.personal;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
