@@ -5,6 +5,53 @@ struct LibraryImportBatch: Identifiable {
     let records: [TrackingRecord]
 }
 
+private enum ImportPlatformPhase: Equatable {
+    case waiting
+    case matching(stage: String, round: String?)
+    case linked
+    case partial
+    case noEntry
+    case unconfirmed
+    case failed
+
+    var isActive: Bool {
+        if case .matching = self { return true }
+        return false
+    }
+
+    var statusLabel: String {
+        switch self {
+        case .waiting: "等待匹配"
+        case .matching(let stage, let round):
+            if let round { stage + "\n" + round } else { stage }
+        case .linked: "已关联"
+        case .partial: "部分集匹配"
+        case .noEntry: "无条目"
+        case .unconfirmed: "未确认"
+        case .failed: "匹配失败"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .partial: "circle.lefthalf.filled"
+        case .failed, .unconfirmed: "exclamationmark.circle"
+        case .noEntry: "minus.circle"
+        case .linked: "checkmark.circle.fill"
+        case .waiting, .matching: "circle.dotted"
+        }
+    }
+
+    var symbolColor: Color {
+        switch self {
+        case .partial: .yellow
+        case .failed, .unconfirmed: .orange
+        case .linked: .green
+        case .noEntry, .waiting, .matching: .secondary
+        }
+    }
+}
+
 struct LibraryImportView: View {
     @State private var importWidth: CGFloat = 0
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -27,6 +74,7 @@ struct LibraryImportView: View {
     @State private var suggestionRevision = UUID()
     @State private var suggestionTask: Task<Void,Never>?
     @State private var matchNotes: [String:String] = [:]
+    @State private var matchPhases: [Catalog: ImportPlatformPhase] = [:]
     @State private var matchingPlatforms = Set<Catalog>()
     @State private var matching = false
     @State private var matchingRevision = UUID()
@@ -155,21 +203,17 @@ struct LibraryImportView: View {
             ScrollView(.horizontal) { HStack(spacing:8) {
                 ForEach(matchPlatforms) { platform in
                     let saved = selected.map { tracker.record($0) }
-                    let ids = Set((saved?.platformLinks ?? []).filter { $0.target.source == platform }.map { $0.target.id }
-                        + [saved?.links[platform.rawValue]?.id].compactMap { $0 })
-                    let active = matchingPlatforms.contains(platform) || (busy && platform == current.map({ LibraryIdentity.primarySource(for:$0.work.kind) }))
-                    let noEntry = saved?.hasNoEntry(platform) == true
+                    let ids = linkedIDs(in:saved,for:platform)
+                    let phase = resolvedPhase(for:platform,saved:saved)
                     let note = matchNotes[platform.rawValue] ?? ""
-                    let partial = !active && saved?.hasPartialEpisodeMapping(platform) == true
-                    let failed = !active && !partial && (note.contains("失败") || note.contains("未确认") || note.contains("未完成"))
                     Button { progressPlatform = platform } label: {
                         HStack(spacing:4) {
                             TQPlatformMark(platform:platform)
                             Text(platform == .mal ? "MAL" : platform.title).font(.subheadline)
-                            if active { ProgressView().controlSize(.mini) }
+                            if phase.isActive { ProgressView().controlSize(.mini) }
                             else {
-                                Image(systemName:partial ? "circle.lefthalf.filled" : failed ? "exclamationmark.circle" : noEntry ? "minus.circle" : ids.isEmpty ? "circle.dotted" : "checkmark.circle.fill")
-                                    .foregroundStyle(partial ? Color.yellow : failed ? Color.orange : ids.isEmpty ? .secondary : .green)
+                                Image(systemName:phase.symbolName)
+                                    .foregroundStyle(phase.symbolColor)
                             }
                             if !ids.isEmpty { Text("\(ids.count)").font(.footnote.monospacedDigit()) }
                         }
@@ -178,7 +222,7 @@ struct LibraryImportView: View {
                         .overlay { Capsule().strokeBorder(.primary.opacity(0.08),lineWidth:0.5) }
                         .frame(minHeight:44).contentShape(.rect)
                     }.buttonStyle(.plain)
-                        .accessibilityLabel("\(platform.title)，已匹配 \(ids.count) 个条目，\(partial ? "部分集匹配" : note)")
+                        .accessibilityLabel("\(platform.title)，已匹配 \(ids.count) 个条目，\(phase == .partial ? "部分集匹配" : note)")
                 }
                 Button { matchingWork = selected } label: {
                     Label("平台关联",systemImage:"arrow.up.forward.app")
@@ -195,10 +239,7 @@ struct LibraryImportView: View {
                 VStack(alignment:.leading,spacing:10) {
                     Text(platform.title).font(.headline)
                     let saved = selected.map { tracker.record($0) }
-                    let linked = (saved?.platformLinks ?? []).filter { $0.target.source == platform }.map { $0.target.id }
-                    let count = Set(linked + [saved?.links[platform.rawValue]?.id].compactMap { $0 }).count
-                    Text(compactMatchStatus(matchNotes[platform.rawValue] ?? "",active:matchingPlatforms.contains(platform),
-                                            noEntry:saved?.hasNoEntry(platform) == true,count:count,partial:saved?.hasPartialEpisodeMapping(platform) == true))
+                    Text(resolvedPhase(for:platform,saved:saved).statusLabel)
                         .font(.subheadline)
                     Text(matchNotes[platform.rawValue] ?? (selected == nil ? "等待主作品匹配" : "当前关联数量见平台状态栏"))
                         .font(.callout).fixedSize(horizontal:false,vertical:true)
@@ -206,19 +247,37 @@ struct LibraryImportView: View {
                     .presentationCompactAdaptation(.popover)
             }
     }
-    private func compactMatchStatus(_ note:String,active:Bool,noEntry:Bool,count:Int,partial:Bool) -> String {
-        if noEntry { return "无条目" }
-        if active {
-            let stage = note.contains("最终") ? "最终复核" : note.contains("搜索") ? "搜索中" : note.contains("详情") || note.contains("资料") ? "补充资料" : note.contains("集对应") ? "集对应" : "匹配中"
-            if let range = note.range(of:#"第\s*\d+\s*/\s*\d+\s*轮"#,options:.regularExpression) {
-                return stage + "\n" + note[range]
-            }
-            return stage
+    private func linkedIDs(in record:TrackingRecord?,for platform:Catalog) -> Set<String> {
+        Set((record?.platformLinks ?? []).filter { $0.target.source == platform }.map { $0.target.id }
+            + [record?.links[platform.rawValue]?.id].compactMap { $0 })
+    }
+    private func savedPhase(in record:TrackingRecord?,for platform:Catalog) -> ImportPlatformPhase {
+        if record?.hasNoEntry(platform) == true { return .noEntry }
+        if record?.hasPartialEpisodeMapping(platform) == true { return .partial }
+        return linkedIDs(in:record,for:platform).isEmpty ? .waiting : .linked
+    }
+    private func resolvedPhase(for platform:Catalog,saved:TrackingRecord?) -> ImportPlatformPhase {
+        if busy && platform == current.map({ LibraryIdentity.primarySource(for:$0.work.kind) }) {
+            return .matching(stage:"匹配中",round:nil)
         }
-        if partial { return "部分集匹配" }
-        if note.contains("失败") || note.contains("未完成") { return "匹配失败" }
-        if note.contains("未确认") { return "未确认" }
-        return count > 0 ? "已关联" : note.isEmpty ? "等待匹配" : "未关联"
+        if let phase = matchPhases[platform] {
+            if phase.isActive { return phase }
+            if saved?.hasNoEntry(platform) == true { return .noEntry }
+            if saved?.hasPartialEpisodeMapping(platform) == true { return .partial }
+            return phase
+        }
+        return savedPhase(in:saved,for:platform)
+    }
+    private static func matchingPhase(from progressNote:String) -> ImportPlatformPhase {
+        let stage: String
+        if progressNote.contains("最终") { stage = "最终复核" }
+        else if progressNote.contains("搜索") { stage = "搜索中" }
+        else if progressNote.contains("详情") || progressNote.contains("资料") { stage = "补充资料" }
+        else if progressNote.contains("集对应") { stage = "集对应" }
+        else { stage = "匹配中" }
+        let round = progressNote.range(of:#"第\s*\d+\s*/\s*\d+\s*轮"#,options:.regularExpression)
+            .map { String(progressNote[$0]) }
+        return .matching(stage:stage,round:round)
     }
     private func importRecord(_ source:TrackingRecord,primary:Work) -> TrackingRecord {
         guard selected?.id == primary.id else { return source }
@@ -233,11 +292,19 @@ struct LibraryImportView: View {
     private func matchPlatformsAutomatically(_ source:TrackingRecord,primary:Work) async {
         let revision = UUID()
         matchingRevision = revision
-        matching = true; matchNotes = [:]
+        matching = true; matchNotes = [:]; matchPhases = [:]
         let platforms = matchPlatforms.filter { $0 != .tmdb }
         matchingPlatforms = Set(platforms)
+        for platform in platforms { matchPhases[platform] = .matching(stage:"匹配中",round:nil) }
         defer {
-            if matchingRevision == revision { matching = false; matchingPlatforms = [] }
+            if matchingRevision == revision {
+                matching = false
+                let latest = selected.map { tracker.record($0) }
+                for platform in matchingPlatforms where matchPhases[platform]?.isActive == true {
+                    matchPhases[platform] = savedPhase(in:latest,for:platform)
+                }
+                matchingPlatforms = []
+            }
         }
         func checkCurrent() throws {
             try Task.checkCancellation()
@@ -256,10 +323,16 @@ struct LibraryImportView: View {
             let initial = seed
             let requested = platforms.filter { seed.shouldAttemptMatching($0) }
             matchingPlatforms = Set(requested)
+            for platform in platforms where !requested.contains(platform) {
+                matchPhases[platform] = savedPhase(in:seed,for:platform)
+            }
             try await AIRequestDeadline.run(seconds:1800) {
                 try await ConcurrentPlatformMatching.run(requested,operation:{ platform in
                     try await AutomaticPlatformMatching.match(seed:initial,origin:source.work,platform:platform,catalog:catalog) { note in
-                        if matchingRevision == revision, !Task.isCancelled { matchNotes[platform.rawValue] = note }
+                        if matchingRevision == revision, !Task.isCancelled {
+                            matchNotes[platform.rawValue] = note
+                            matchPhases[platform] = Self.matchingPhase(from:note)
+                        }
                     }
                 },consume:{ platform,outcome in
                     try checkCurrent()
@@ -270,22 +343,47 @@ struct LibraryImportView: View {
                         // Manual edits from the opened detail sheet take precedence.
                         guard platformSnapshot(latest,platform) == platformSnapshot(initial,platform),
                               latest.links["tmdb"]?.id == initial.links["tmdb"]?.id else {
-                            matchNotes[platform.rawValue] = "已保留用户更新的关联"; return
+                            matchNotes[platform.rawValue] = "已保留用户更新的关联"
+                            matchPhases[platform] = savedPhase(in:latest,for:platform)
+                            return
                         }
                         let applied = try result.applying(to:latest,platform:platform,catalog:catalog,replace:false)
                         guard await tracker.saveAssociations(applied.record) else { throw APIError.message(tracker.message ?? "关联保存失败") }
                         try checkCurrent()
                         matchNotes[platform.rawValue] = applied.note
+                        switch result {
+                        case .noEntry:
+                            matchPhases[platform] = .noEntry
+                        case .single:
+                            matchPhases[platform] = .linked
+                        case .seasons(let seasonResult):
+                            if applied.record.hasPartialEpisodeMapping(platform) {
+                                matchPhases[platform] = .partial
+                            } else if !seasonResult.complete {
+                                matchPhases[platform] = .unconfirmed
+                            } else if !linkedIDs(in:applied.record,for:platform).isEmpty {
+                                matchPhases[platform] = .linked
+                            } else {
+                                matchPhases[platform] = .unconfirmed
+                            }
+                        case .unchanged:
+                            let saved = savedPhase(in:applied.record,for:platform)
+                            matchPhases[platform] = saved == .waiting ? .unconfirmed : saved
+                        }
                     } catch {
                         try checkCurrent()
                         matchNotes[platform.rawValue] = "匹配失败：" + error.localizedDescription
+                        matchPhases[platform] = .failed
                     }
                 })
             }
         } catch is CancellationError { }
         catch {
             if matchingRevision == revision, !Task.isCancelled {
-                for platform in matchingPlatforms { matchNotes[platform.rawValue] = "匹配失败：" + error.localizedDescription }
+                for platform in matchingPlatforms {
+                    matchNotes[platform.rawValue] = "匹配失败：" + error.localizedDescription
+                    matchPhases[platform] = .failed
+                }
             }
         }
     }
@@ -312,7 +410,14 @@ struct LibraryImportView: View {
         HStack(alignment:.top,spacing:16) {
             Poster(work:work).frame(width:72,height:108)
             VStack(alignment:.leading,spacing:6) {
-                Text(work.title).font(.headline)
+                TQTranslatedText(
+                    sourceText: work.title,
+                    scope: "title",
+                    priority: .high,
+                    context: TranslationContext(kindLabel: work.kind.title, year: work.year),
+                    debounceMs: 80
+                )
+                .font(.headline)
                 if work.original != work.title { Text(work.original).font(.caption).foregroundStyle(.secondary) }
                 Text([work.source.title,work.typeTitle,work.year].filter { !$0.isEmpty }.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)
                 if let url = URL(string:work.url) { Link("查看平台详情",destination:url).font(.caption) }
@@ -350,6 +455,9 @@ struct LibraryImportView: View {
         suggestionRevision = UUID()
         matchingRevision = UUID()
         busy = false; matching = false; matchingPlatforms = []
+        for (platform, phase) in matchPhases where phase.isActive {
+            matchPhases[platform] = nil
+        }
     }
     private func stopImport() {
         stopped = true
@@ -358,7 +466,7 @@ struct LibraryImportView: View {
     }
     private func advance() {
         cancelCurrentMatch()
-        selected = nil; matchNotes = [:]; error = nil; progressPlatform = nil
+        selected = nil; matchNotes = [:]; matchPhases = [:]; error = nil; progressPlatform = nil
         index += 1
     }
     private func accept(exception:Bool) {
@@ -388,24 +496,54 @@ struct LibraryImportView: View {
 struct WorkShelf: View {
     @Environment(\.tqLayoutTier) private var tier
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
     var works: [Work]
     @ScaledMetric(relativeTo:.subheadline) private var captionHeight: CGFloat = 62
-    @AppStorage("shelf.cardWidth") private var preferredWidth: Double = 148
+    @AppStorage("shelf.phoneGridCardWidth") private var phoneGridCardWidth: Double = 112
+    @AppStorage("shelf.padGridCardWidth") private var padGridCardWidth: Double = 156
+    @AppStorage("shelf.phoneRowCardWidth") private var phoneRowCardWidth: Double = 124
+    @AppStorage("shelf.padRowCardWidth") private var padRowCardWidth: Double = 148
     @GestureState private var pinchWidth: CGFloat?
     @State private var isPinching = false
     @State private var suppressTapUntil = Date.distantPast
     @Environment(\.workTransition) private var transition
     @State private var shelfID = UUID()
     @State private var availableWidth: CGFloat = 0
+    private var isPhoneIdiom: Bool {
+        #if targetEnvironment(macCatalyst)
+        false
+        #else
+        UIDevice.current.userInterfaceIdiom == .phone
+        #endif
+    }
+    private var preferredWidth: Double {
+        get {
+            if horizontal { return isPhoneIdiom ? phoneRowCardWidth : padRowCardWidth }
+            return isPhoneIdiom ? phoneGridCardWidth : padGridCardWidth
+        }
+        nonmutating set {
+            if horizontal {
+                if isPhoneIdiom { phoneRowCardWidth = newValue } else { padRowCardWidth = newValue }
+            } else {
+                if isPhoneIdiom { phoneGridCardWidth = newValue } else { padGridCardWidth = newValue }
+            }
+        }
+    }
     private var columnCount: Int {
-        max(1,Int((availableWidth + TQ.Spacing.cardSpacing) / (liveWidth + TQ.Spacing.cardSpacing)))
+        max(1,Int(((availableWidth + TQ.Spacing.cardSpacing) / (liveWidth + TQ.Spacing.cardSpacing)).rounded()))
     }
     private var cardWidth: CGFloat {
         guard availableWidth > 0 else { return liveWidth }
+        if horizontal { return min(availableWidth,liveWidth) }
         return (availableWidth - CGFloat(columnCount - 1) * TQ.Spacing.cardSpacing) / CGFloat(columnCount)
     }
     private var liveWidth: CGFloat { pinchWidth ?? clampedWidth(preferredWidth) }
     private func clampedWidth(_ width:CGFloat) -> CGFloat { min(320,max(88,width)) }
+    private func adjustWidth(_ delta:CGFloat) {
+        withAnimation(reduceMotion ? nil : .snappy(duration:0.22)) {
+            preferredWidth = clampedWidth(preferredWidth + delta)
+        }
+    }
     var personal = false
     var recent = false
     var platformRecords: [String:TrackingRecord]? = nil
@@ -420,30 +558,45 @@ struct WorkShelf: View {
     var body: some View {
         let width = cardWidth
         let columns = columnCount
+        let rowHeight = width * 1.5 + 10 + captionHeight
         return Group {
             if horizontal {
                 ScrollView(.horizontal) {
                     LazyHStack(alignment:.top,spacing:TQ.Spacing.cardSpacing) {
-                        ForEach(works) { work in card(work,width:width) }
+                        ForEach(Array(works.enumerated()),id:\.element.id) { idx, work in
+                            card(work,index:idx,width:width)
+                        }
                     }.scrollTargetLayout().singleFingerScrollPan()
                 }
+                .frame(height:rowHeight)
                 .scrollDisabled(isPinching)
-                .horizontalShelfScrolling().scrollTargetBehavior(.viewAligned)
+                .scrollBounceBehavior(.basedOnSize,axes:.vertical)
+                .scrollIndicators(.hidden)
+                .scrollTargetBehavior(.viewAligned)
             } else {
                 // Explicit rows avoid retaining adaptive grid geometry when a pinch changes the column count.
                 LazyVStack(alignment:.leading,spacing:tier == .compact ? 24 : 28) {
                     ForEach(0..<((works.count + columns - 1) / columns),id:\.self) { row in
                         let start = row * columns
+                        let end = min(start + columns,works.count)
                         HStack(alignment:.top,spacing:TQ.Spacing.cardSpacing) {
-                            ForEach(works[start..<min(start + columns,works.count)]) { work in card(work,width:width) }
+                            ForEach(Array(works[start..<end].enumerated()),id:\.element.id) { offset, work in
+                                card(work,index:start + offset,width:width)
+                            }
                         }
+                        .frame(maxWidth:.infinity,minHeight:rowHeight,maxHeight:rowHeight,alignment:.topLeading)
                     }
                 }
+                .singleFingerScrollPan()
             }
         }
         .frame(maxWidth:.infinity,alignment:.leading)
-        .onGeometryChange(for:CGFloat.self,of:{ $0.size.width }) { availableWidth = $0 }
-        .highPriorityGesture(MagnifyGesture()
+        .onGeometryChange(for:CGFloat.self,of:{ $0.size.width }) { value in
+            guard abs(availableWidth - value) > 0.5 else { return }
+            var transaction = Transaction(); transaction.disablesAnimations = true
+            withTransaction(transaction) { availableWidth = value }
+        }
+        .simultaneousGesture(MagnifyGesture()
             .updating($pinchWidth) { value,state,transaction in
                 transaction.disablesAnimations = true
                 state = clampedWidth(preferredWidth * value.magnification)
@@ -466,30 +619,46 @@ struct WorkShelf: View {
             }
         }
         #if targetEnvironment(macCatalyst)
-        .toolbar { ToolbarItem(placement:.secondaryAction) {
-            ControlGroup {
-                Button { preferredWidth = max(88,preferredWidth - 24) } label: { Image(systemName:"minus.magnifyingglass") }
-                    .accessibilityLabel("缩小封面").disabled(preferredWidth <= 88)
-                Button { preferredWidth = min(320,preferredWidth + 24) } label: { Image(systemName:"plus.magnifyingglass") }
-                    .accessibilityLabel("放大封面").disabled(preferredWidth >= 320)
+        .toolbar {
+            if !horizontal {
+                ToolbarItem(placement:.secondaryAction) {
+                    ControlGroup {
+                        Button { adjustWidth(-24) } label: { Image(systemName:"minus.magnifyingglass") }
+                            .accessibilityLabel("缩小封面").disabled(preferredWidth <= 88)
+                            .keyboardShortcut("-",modifiers:.command)
+                        Button { adjustWidth(24) } label: { Image(systemName:"plus.magnifyingglass") }
+                            .accessibilityLabel("放大封面").disabled(preferredWidth >= 320)
+                            .keyboardShortcut("=",modifiers:.command)
+                    }
+                }
             }
-        } }
+        }
+        #else
+        .background {
+            if !horizontal {
+                Group {
+                    Button("") { adjustWidth(-24) }.keyboardShortcut("-",modifiers:.command).disabled(preferredWidth <= 88)
+                    Button("") { adjustWidth(24) }.keyboardShortcut("=",modifiers:.command).disabled(preferredWidth >= 320)
+                }
+                .frame(width:0,height:0).opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
         #endif
-        .accessibilityAction(named:"放大封面") { preferredWidth = min(320,preferredWidth + 24) }
-        .accessibilityAction(named:"缩小封面") { preferredWidth = max(88,preferredWidth - 24) }
+        .accessibilityAction(named:"放大封面") { adjustWidth(24) }
+        .accessibilityAction(named:"缩小封面") { adjustWidth(-24) }
     }
     private func open(_ work:Work) {
         transition?.open(work,"\(recent ? "recent:" : "")\(shelfID):\(work.id)")
         if transition == nil { tracker.selected = work }
     }
-    private func card(_ work:Work,width:CGFloat) -> some View {
+    private func card(_ work:Work,index idx:Int,width:CGFloat) -> some View {
         let display = platformRecords == nil ? tracker.display(work) : tracker.platformDisplay(work)
         let title = display.title + (collectionIDs.contains(work.id) ? "（合集）" : "")
         let record = platformRecords?[work.id] ?? tracker.record(work)
-        let compactDensity = width < 110
+        let compactDensity = width < 98
         return VStack(alignment:.leading,spacing:10) {
             Button { activate(work) } label: {
-                Poster(work:display,showsBookBadge:!selecting && !compactDensity).frame(width:width,height:width * 1.5)
+                Poster(work:display,showsBookBadge:!selecting && !compactDensity,isPinching:isPinching).frame(width:width,height:width * 1.5)
                     .overlay {
                         if selecting && selectedIDs.contains(work.id) {
                             RoundedRectangle(cornerRadius:TQ.Radius.poster).fill(.black.opacity(0.18))
@@ -500,7 +669,7 @@ struct WorkShelf: View {
                         if selecting {
                             Image(systemName:selectedIDs.contains(work.id) ? "checkmark.circle.fill" : "circle")
                                 .font(.title2).foregroundStyle(selectedIDs.contains(work.id) ? Color.accentColor : .white)
-                                .padding(6).tqGlass(.media,interactive:false,in:Circle()).padding(6)
+                                .padding(6).background(.black.opacity(0.62),in:Circle()).padding(6)
                         }
                     }
                     .overlay(alignment:.topTrailing) {
@@ -550,8 +719,18 @@ struct WorkShelf: View {
             .accessibilityLabel(title)
             Button { activate(work) } label: {
                 VStack(alignment:.leading,spacing:4) {
-                    Text(display.title).font(.subheadline.weight(.semibold)).lineLimit(2)
-                        .frame(maxWidth:.infinity,alignment:.topLeading).truncationMode(.tail)
+                    let savedTitle = tracker.titleTranslation(work)?.text
+                    let resolvedOverride: String? = savedTitle ?? (display.title != MediaLanguage.plainText(work.title) ? display.title : nil)
+                    TQTranslatedText(
+                        sourceText:display.title,
+                        overrideText:resolvedOverride,
+                        scope:"title",
+                        priority:.normal,
+                        context:TranslationContext(kindLabel:work.kind.title,year:work.year),
+                        debounceMs:180
+                    )
+                    .font(.subheadline.weight(.semibold)).lineLimit(2)
+                    .frame(maxWidth:.infinity,alignment:.topLeading).truncationMode(.tail)
                     HStack(spacing:5) {
                         if recent, let row = tracker.recent.first(where:{ $0.0.id == work.id }) {
                             if work.kind == .movie { Text(work.year) }
@@ -567,20 +746,39 @@ struct WorkShelf: View {
         }
         .frame(width:width)
         .accessibilityAddTraits(selecting && selectedIDs.contains(work.id) ? .isSelected : [])
-        .task(id:work.id + MediaLanguage.titleIdentity(work)) { await tracker.localize(work) }
+        .onAppear {
+            guard !isPinching, idx >= 0, idx + 1 < works.count else { return }
+            let upcoming = works[(idx + 1)..<min(works.count,idx + 7)].map(\.image).filter { !$0.isEmpty }
+            guard !upcoming.isEmpty else { return }
+            let prefetchPixels = PosterCache.pixelBucket(Int(cardWidth * 1.5 * displayScale))
+            PosterCache.shared.prefetch(upcoming,owner:nil,retention:.preferred,maxPixelSize:prefetchPixels)
+        }
+        .task(id:work.id + MediaLanguage.titleIdentity(work)) {
+            guard tracker.needsCardLocalization(work) else { return }
+            await tracker.localize(work,includeAITitle:false)
+        }
     }
     private func activate(_ work:Work) {
         guard !isPinching, pinchWidth == nil, Date() >= suppressTapUntil else { return }
         if selecting { onToggle?(work) } else { open(work) }
     }
 }
+private enum PlatformShelfSection: String, CaseIterable, Hashable {
+    case list = "片单"
+    case discover = "发现"
+}
+private enum PlatformMediaFilter: String, CaseIterable, Hashable {
+    case screen = "影视"
+    case book = "书籍"
+}
 struct PlatformShelfView: View {
     let source: Catalog
     @Environment(TrackingStore.self) private var tracker
     @Environment(\.tqLayoutTier) private var tier
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var section = "片单"
-    @State private var media = "影视"
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var section: PlatformShelfSection = .list
+    @State private var media: PlatformMediaFilter = .screen
     @State private var query = ""
     @State private var status = "全部"
     @State private var worksToDelete: [Work] = []
@@ -593,7 +791,7 @@ struct PlatformShelfView: View {
     @State private var selectedIDs: Set<String> = []
     @FocusState private var searchFocused: Bool
     private var rows: TrackingStore.PlatformShelfRows {
-        tracker.platformShelfRows(source:source,media:media,query:query,status:status,unimportedOnly:unimportedOnly)
+        tracker.platformShelfRows(source:source,media:media.rawValue,query:query,status:status,unimportedOnly:unimportedOnly)
     }
     private var records:[TrackingRecord] { rows.records }
     private var visibleIDs:Set<String> { Set(records.map(\.id)) }
@@ -601,55 +799,63 @@ struct PlatformShelfView: View {
     private var pendingRecords:[TrackingRecord] { rows.pending }
     private var selectedImports:[TrackingRecord] { pendingRecords.filter { selectedIDs.contains($0.id) } }
     private var filterSummary: String {
-        let labels = [media == "书籍" ? "书籍" : "",status == "全部" ? "" : status,unimportedOnly ? "未添加" : ""].filter { !$0.isEmpty }
+        let labels = [media == .book ? "书籍" : "",status == "全部" ? "" : status,unimportedOnly ? "未添加" : ""].filter { !$0.isEmpty }
         return labels.isEmpty ? "" : " · " + labels.joined(separator:" · ")
     }
     private var platformFilters: some View {
         TQFilterBar {
             if source != .trakt {
-                TQFilterChip(title:"类型",value:media,isActive:media == "书籍") { Picker("类型",selection:$media) { Text("动画").tag("影视"); Text("书籍").tag("书籍") } }
+                TQFilterChip(title:"类型",value:media.rawValue,isActive:media == .book) { Picker("类型",selection:$media) { Text("动画").tag(PlatformMediaFilter.screen); Text("书籍").tag(PlatformMediaFilter.book) } }
             }
             TQFilterChip(title:"观看状态",value:status,isActive:status != "全部") { Picker("观看状态",selection:$status) { ForEach(["全部","已评分","进行中","已完成","已观看","计划中","已暂停","已放弃","重温中"],id:\.self) { Text($0).tag($0) } } }
             TQFilterChip(title:"导入状态",value:"仅未导入",isActive:unimportedOnly) { Picker("导入状态",selection:$unimportedOnly) { Text("全部条目").tag(false); Text("仅未导入").tag(true) } }
-            if !filterSummary.isEmpty { Button("重置筛选") { status = "全部"; media = "影视"; unimportedOnly = false }.font(.subheadline).frame(minHeight:44) }
-        }.tqPageInset()
-    }
-    private var sectionHeaderRow: some View {
-        HStack(alignment:.center,spacing:12) {
-            Picker("浏览",selection:$section) { Text("片单").tag("片单"); Text("发现").tag("发现") }
-                .pickerStyle(.segmented)
-                .frame(maxWidth:tier == .compact ? .infinity : 220)
-            if tier != .compact { Spacer(minLength:0) }
+            if !filterSummary.isEmpty { Button("重置筛选") { status = "全部"; media = .screen; unimportedOnly = false }.font(.subheadline).frame(minHeight:44) }
         }
-        .tqPageInset()
     }
     var body: some View {
         Group {
-            if section == "发现" {
-                CatalogBrowserView(source:source,compactHeader:true,topHeader:{ AnyView(sectionHeaderRow) })
-                    .navigationSubtitle("")
+            if section == .discover {
+                CatalogBrowserView(source:source,compactHeader:true)
+                    .navigationSubtitle("浏览发现")
             } else {
                 ScrollView {
-                    VStack(alignment:.leading,spacing:12) {
-                        sectionHeaderRow
-                        if tier == .regular {
-                            TQInlineSearchField(query:$query,prompt:"搜索片单",focus:$searchFocused)
-                                .tqPageInset()
-                        }
-                        platformFilters
-                        shelfContents.tqPageInset(.horizontal).padding(.bottom,TQ.Spacing.xl)
-                    }
-                    .padding(.top,TQ.Spacing.xs)
+                    shelfContents.tqPageInset(.horizontal).padding(.bottom,TQ.Spacing.xl)
+                        .padding(.top,TQ.Spacing.xs)
                 }
                 .scrollDismissesKeyboard(.interactively)
-                .scrollEdgeEffectStyle(.soft,for:.top)
+                .shelfTopBar {
+                    Group {
+                        if tier == .regular {
+                            if typeSize.isAccessibilitySize {
+                                VStack(alignment:.leading,spacing:10) {
+                                    TQInlineSearchField(query:$query,prompt:"搜索片单",focus:$searchFocused)
+                                    platformFilters
+                                }
+                            } else {
+                                HStack(spacing:12) {
+                                    platformFilters
+                                    TQInlineSearchField(query:$query,prompt:"搜索片单",focus:$searchFocused)
+                                        .frame(minWidth:200,idealWidth:260,maxWidth:300)
+                                }
+                            }
+                        } else {
+                            platformFilters
+                        }
+                    }
+                    .tqPageInset()
+                    .padding(.top,TQ.Spacing.xs)
+                    .padding(.bottom,TQ.Spacing.s)
+                }
                 .modifier(TQPageSearch(query:$query,prompt:"搜索片单",focus:$searchFocused))
                 .safeAreaInset(edge:.bottom,spacing:0) {
                     if selecting {
                         TQFloatingActionBar {
-                            Button("导入所选（\(selectedImports.count)）",systemImage:"square.and.arrow.down") { importBatch = LibraryImportBatch(records:selectedImports) }
-                                .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
-                                .disabled(selectedImports.isEmpty)
+                            Button { importBatch = LibraryImportBatch(records:selectedImports) } label: {
+                                Label("导入所选（\(selectedImports.count)）",systemImage:"square.and.arrow.down")
+                                    .padding(.horizontal,10).frame(minHeight:40).contentShape(.capsule)
+                            }
+                            .foregroundStyle(selectedImports.isEmpty ? Color.secondary : Color.accentColor)
+                            .disabled(selectedImports.isEmpty)
                             Spacer(minLength:0)
                             Button(role:.destructive) {
                                 confirmDeletion(of:selectedWorks)
@@ -663,26 +869,33 @@ struct PlatformShelfView: View {
                     }
                 }
                 .navigationSubtitle(selecting ? "已选择 \(selectedIDs.count) 项" : "\(records.count) 个条目" + filterSummary)
-                .toolbar {
-                    if selecting {
-                        ToolbarItem(placement:.topBarLeading) {
-                            Button(!visibleIDs.isEmpty && selectedIDs.isSuperset(of:visibleIDs) ? "取消全选" : "全选") {
-                                if selectedIDs.isSuperset(of:visibleIDs) { selectedIDs.subtract(visibleIDs) }
-                                else { selectedIDs.formUnion(visibleIDs) }
-                            }.disabled(visibleIDs.isEmpty || deleting)
-                        }
-                    }
-                    ToolbarItemGroup(placement:.primaryAction) {
-                        Button(selecting ? "完成" : "选择") { selecting.toggle(); selectedIDs = [] }.disabled(deleting)
-                        Button("导入（\(pendingRecords.count)）") { importBatch = LibraryImportBatch(records:pendingRecords) }
-                            .buttonStyle(.glassProminent).disabled(pendingRecords.isEmpty || deleting)
-                            .accessibilityHint("导入当前筛选结果中尚未添加的条目")
-                    }
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement:.principal) {
+                Picker("浏览",selection:$section) { Text("片单").tag(PlatformShelfSection.list); Text("发现").tag(PlatformShelfSection.discover) }
+                    .pickerStyle(.segmented)
+                    .frame(width:168)
+            }
+            if section == .list && selecting {
+                ToolbarItem(placement:.topBarLeading) {
+                    Button(!visibleIDs.isEmpty && selectedIDs.isSuperset(of:visibleIDs) ? "取消全选" : "全选") {
+                        if selectedIDs.isSuperset(of:visibleIDs) { selectedIDs.subtract(visibleIDs) }
+                        else { selectedIDs.formUnion(visibleIDs) }
+                    }.disabled(visibleIDs.isEmpty || deleting)
+                }
+            }
+            if section == .list {
+                ToolbarItemGroup(placement:.primaryAction) {
+                    Button(selecting ? "完成" : "选择") { selecting.toggle(); selectedIDs = [] }.disabled(deleting)
+                    Button("导入（\(pendingRecords.count)）") { importBatch = LibraryImportBatch(records:pendingRecords) }
+                        .buttonStyle(.glassProminent).disabled(pendingRecords.isEmpty || deleting)
+                        .accessibilityHint("导入当前筛选结果中尚未添加的条目")
                 }
             }
         }
         .onChange(of:section) { _,value in
-            if value == "发现" { tracker.platformDiscovery.insert(source) }
+            if value == .discover { selecting = false; selectedIDs = []; tracker.platformDiscovery.insert(source) }
             else { tracker.platformDiscovery.remove(source) }
         }
         .onChange(of:records.map(\.id)) { _,ids in selectedIDs.formIntersection(Set(ids)) }
@@ -714,14 +927,16 @@ struct PlatformShelfView: View {
         }
     }
     private var shelfContents: some View {
-        VStack(alignment:.leading,spacing:16) {
+        let disconnected = AccountHealth.shared.states[source] == .disconnected
+            || (AccountHealth.shared.states[source] == nil && Credentials.read("\(source.rawValue).token").isEmpty)
+        return VStack(alignment:.leading,spacing:16) {
             if let error = tracker.libraryErrors[source.rawValue] { TQBanner(kind:.warning,message:error) }
             if deleting { TQBanner(kind:.info,message:"正在从 \(source.title) 删除…",isWorking:true) }
             if let deleteError { TQBanner(kind:.error,message:deleteError) }
             if records.isEmpty && !tracker.loadingLibrary {
-                ContentUnavailableView(Credentials.read("\(source.rawValue).token").isEmpty ? "尚未连接 \(source.title)" : tracker.libraryErrors[source.rawValue] != nil ? "片单加载失败" : "没有匹配的作品",systemImage:"rectangle.stack",description:Text(Credentials.read("\(source.rawValue).token").isEmpty ? "在设置中连接账号以读取片单。" : "调整搜索与筛选，或下拉刷新。"))
+                ContentUnavailableView(disconnected ? "尚未连接 \(source.title)" : tracker.libraryErrors[source.rawValue] != nil ? "片单加载失败" : "没有匹配的作品",systemImage:"rectangle.stack",description:Text(disconnected ? "在设置中连接账号以读取片单。" : "调整搜索与筛选，或下拉刷新。"))
             }
-            WorkShelf(works:records.map(\.work),personal:true,platformRecords:Dictionary(uniqueKeysWithValues:records.map { ($0.id,$0) }),
+            WorkShelf(works:rows.works,personal:true,platformRecords:rows.recordsByID,
                       collectionIDs:rows.collectionIDs,
                       selecting:selecting,selectedIDs:selectedIDs,
                       onToggle:{ work in if !selectedIDs.insert(work.id).inserted { selectedIDs.remove(work.id) } },
@@ -766,12 +981,12 @@ struct ShelfTabs<Value:Hashable>: View {
 struct CatalogBrowserView: View {
     var source: Catalog?
     var compactHeader = false
-    var topHeader: (() -> AnyView)? = nil
     @Environment(TrackingStore.self) private var tracker
     @Environment(\.tqLayoutTier) private var tier
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showingMoreFilters = false
     @State private var category:DiscoveryCategory = .tv
     @State private var chosenSource:Catalog = .tmdb
@@ -828,29 +1043,72 @@ struct CatalogBrowserView: View {
         case .mal, .trakt: false
         }
     }
+    private var discoveryFilterBar: some View {
+        TQFilterBar {
+            if compactHeader {
+                TQFilterChip(title:"分类",value:category.rawValue,isActive:true,alwaysShowsValue:true) {
+                    Picker("分类",selection:categorySelection) { ForEach(categories) { Text($0.rawValue).tag($0) } }
+                }
+            }
+            if source == nil {
+                TQFilterChip(title:"来源",value:chosenSource.title,isActive:true,platform:chosenSource) { Picker("来源",selection:$chosenSource) { ForEach(category.sources) { item in Label { Text(item.title) } icon: { TQPlatformMark(platform:item) }.tag(item) } } }
+            }
+
+            if catalog == .anilist { filterControls }
+            if catalog == .tmdb { tmdbControls }
+            if ![Catalog.tmdb,.anilist].contains(catalog) { providerControls }
+
+            if supportsMoreFilters {
+                moreFiltersButton
+            }
+        }
+    }
     private var discoveryFilters: some View {
         VStack(alignment:.leading,spacing:6) {
             if !compactHeader {
-                ShelfTabs(values:categories,selection:categorySelection,title:{ $0.rawValue })
-                    .frame(maxWidth:tier == .compact ? .infinity : 360,alignment:.leading)
+                if tier == .regular {
+                    if typeSize.isAccessibilitySize {
+                        VStack(alignment:.leading,spacing:10) {
+                            TQInlineSearchField(query:$query,prompt:"搜索作品",focus:$focused,submit:submit)
+                            ShelfTabs(values:categories,selection:categorySelection,title:{ $0.rawValue })
+                                .frame(maxWidth:.infinity,alignment:.leading)
+                        }
+                    } else {
+                        ViewThatFits(in:.horizontal) {
+                            HStack(spacing:12) {
+                                ShelfTabs(values:categories,selection:categorySelection,title:{ $0.rawValue })
+                                    .frame(minWidth:220,idealWidth:280,maxWidth:340,alignment:.leading)
+                                Spacer(minLength:0)
+                                TQInlineSearchField(query:$query,prompt:"搜索作品",focus:$focused,submit:submit)
+                                    .frame(minWidth:200,idealWidth:260,maxWidth:300)
+                            }
+                            VStack(alignment:.leading,spacing:10) {
+                                TQInlineSearchField(query:$query,prompt:"搜索作品",focus:$focused,submit:submit)
+                                ShelfTabs(values:categories,selection:categorySelection,title:{ $0.rawValue })
+                                    .frame(maxWidth:.infinity,alignment:.leading)
+                            }
+                        }
+                    }
+                } else {
+                    ShelfTabs(values:categories,selection:categorySelection,title:{ $0.rawValue })
+                        .frame(maxWidth:tier == .compact ? .infinity : 360,alignment:.leading)
+                }
             }
-            TQFilterBar {
-                if compactHeader {
-                    TQFilterChip(title:"分类",value:category.rawValue,isActive:true,alwaysShowsValue:true) {
-                        Picker("分类",selection:categorySelection) { ForEach(categories) { Text($0.rawValue).tag($0) } }
+            if tier == .regular && compactHeader {
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment:.leading,spacing:10) {
+                        TQInlineSearchField(query:$query,prompt:"搜索作品",focus:$focused,submit:submit)
+                        discoveryFilterBar
+                    }
+                } else {
+                    HStack(spacing:12) {
+                        discoveryFilterBar
+                        TQInlineSearchField(query:$query,prompt:"搜索作品",focus:$focused,submit:submit)
+                            .frame(minWidth:200,idealWidth:260,maxWidth:300)
                     }
                 }
-                if source == nil {
-                    TQFilterChip(title:"来源",value:chosenSource.title,isActive:true,platform:chosenSource) { Picker("来源",selection:$chosenSource) { ForEach(category.sources) { item in Label { Text(item.title) } icon: { TQPlatformMark(platform:item) }.tag(item) } } }
-                }
-
-                if catalog == .anilist { filterControls }
-                if catalog == .tmdb { tmdbControls }
-                if ![Catalog.tmdb,.anilist].contains(catalog) { providerControls }
-
-                if supportsMoreFilters {
-                    moreFiltersButton
-                }
+            } else {
+                discoveryFilterBar
             }
             if catalog == .tmdb && !submittedQuery.isEmpty {
                 Text("搜索时仅按年份筛选").font(.footnote).foregroundStyle(.secondary)
@@ -912,34 +1170,30 @@ struct CatalogBrowserView: View {
     }
     var body: some View {
         ScrollView {
-            VStack(alignment:.leading,spacing:14) {
-                if let topHeader { topHeader() }
-                if tier == .regular {
-                    TQInlineSearchField(query:$query,prompt:"搜索作品",focus:$focused,submit:submit)
-                        .tqPageInset()
+            VStack(alignment:.leading,spacing:18) {
+                if !terms.isEmpty { Text("已搜索：" + terms.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary) }
+                ForEach(notices,id:\.self) { TQBanner(kind:.warning,message:$0) }
+                if !busy && results.isEmpty {
+                    ContentUnavailableView(notices.isEmpty ? "没有匹配的作品" : "作品加载失败",systemImage:"magnifyingglass",description:Text(notices.isEmpty ? "试试其他搜索词或重置筛选。" : "请检查来源配置后重试。"))
+                    if !notices.isEmpty { Button("重新加载") { revision = UUID() }.buttonStyle(.bordered).buttonBorderShape(.capsule) }
                 }
-                discoveryFilters
-                VStack(alignment:.leading,spacing:18) {
-                    if !terms.isEmpty { Text("已搜索：" + terms.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary) }
-                    ForEach(notices,id:\.self) { TQBanner(kind:.warning,message:$0) }
-                    if !busy && results.isEmpty {
-                        ContentUnavailableView(notices.isEmpty ? "没有匹配的作品" : "作品加载失败",systemImage:"magnifyingglass",description:Text(notices.isEmpty ? "试试其他搜索词或重置筛选。" : "请检查来源配置后重试。"))
-                        if !notices.isEmpty { Button("重新加载") { revision = UUID() }.buttonStyle(.bordered).buttonBorderShape(.capsule) }
-                    }
-                    WorkShelf(works:results)
-                    if more {
-                        Button("加载更多") { Task { await loadMore() } }
-                            .buttonStyle(.bordered).buttonBorderShape(.capsule)
-                            .disabled(busy).frame(maxWidth:.infinity)
-                    }
+                WorkShelf(works:results)
+                if more {
+                    Button("加载更多") { Task { await loadMore() } }
+                        .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                        .disabled(busy).frame(maxWidth:.infinity)
                 }
-                .tqPageInset(.horizontal)
-                .padding(.bottom,TQ.Spacing.xl)
             }
+            .tqPageInset(.horizontal)
             .padding(.top,TQ.Spacing.xs)
+            .padding(.bottom,TQ.Spacing.xl)
         }
         .scrollDismissesKeyboard(.interactively)
-        .scrollEdgeEffectStyle(.soft,for:.top)
+        .shelfTopBar {
+            discoveryFilters
+                .padding(.top,TQ.Spacing.xs)
+                .padding(.bottom,TQ.Spacing.s)
+        }
         .modifier(TQPageSearch(query:$query,prompt:"搜索作品",focus:$focused,submit:submit))
         .onChange(of: query) { _, value in if value.isEmpty && !submittedQuery.isEmpty { submit() } }
         .task(id:searchKey) { await search() }

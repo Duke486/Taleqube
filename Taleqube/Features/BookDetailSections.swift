@@ -20,6 +20,8 @@ private struct OptionalBrowserTheme: ViewModifier {
 
 struct BookDetailSections: View {
     @Environment(\.browserTheme) private var theme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let details: BookDetails
     let owner: String
     let work: Work
@@ -28,14 +30,33 @@ struct BookDetailSections: View {
     @State private var related: Work?
     @State private var filter = "全部"
     @Namespace private var transition
+    private var metadataFacts: [(label: String, value: String)] {
+        var facts: [(String, String)] = []
+        if let date = details.startDate?.display, !date.isEmpty { facts.append(("开始发行", date)) }
+        if let date = details.endDate?.display, !date.isEmpty { facts.append(("完结日期", date)) }
+        if let n = details.volumes, n > 0 { facts.append(("总卷数", "\(n) 卷")) }
+        if let n = details.chapters, n > 0 { facts.append(("总话数", "\(n) 话")) }
+        if let name = details.title.native, !name.isEmpty { facts.append(("原名", name)) }
+        return facts
+    }
     private var relations: [BookDetails.Relation] {
         var seen = Set<Int>()
         return (details.relations?.edges ?? []).filter { seen.insert($0.id).inserted && (filter == "全部" || (filter == "书籍" ? $0.node.type == .manga : $0.node.type == .anime)) }
     }
     var body: some View {
+        let workContext = TranslationContext(workTitle:work.title,kindLabel:work.kind.title,year:work.year)
         VStack(alignment:.leading,spacing:24) {
             if let genres = details.genres, !genres.isEmpty {
-                Text(genres.prefix(5).joined(separator:" · ")).font(.subheadline).foregroundStyle(theme?.secondary.color ?? .secondary)
+                TQTranslatedText(
+                    sourceText:genres.prefix(5).joined(separator:" · "),
+                    scope:"genre",
+                    priority:.normal,
+                    context:workContext,
+                    debounceMs:100,
+                    accent:theme?.accent.color ?? Color.accentColor
+                )
+                .font(.subheadline)
+                .foregroundStyle(theme?.secondary.color ?? .secondary)
             }
             if let characters = details.characters, !characters.edges.isEmpty {
                 TQSectionHeader("角色") {
@@ -49,7 +70,16 @@ struct BookDetailSections: View {
                             Button { person = BookPersonRoute(edge:edge,staff:false) } label: {
                                 VStack(alignment:.leading,spacing:6) {
                                     BookPersonImage(person:edge.node,owner:owner).frame(width:96,height:128).clipShape(.rect(cornerRadius:TQ.Radius.poster))
-                                    Text(edge.node.displayName).font(.subheadline).lineLimit(2)
+                                    TQTranslatedText(
+                                        sourceText:edge.node.displayName,
+                                        scope:"person_name",
+                                        priority:.normal,
+                                        context:workContext,
+                                        debounceMs:120,
+                                        accent:theme?.accent.color ?? Color.accentColor
+                                    )
+                                    .font(.subheadline)
+                                    .lineLimit(2)
                                     Text(edge.roleTitle).font(.caption).foregroundStyle(theme?.secondary.color ?? .secondary)
                                 }.frame(width:96,alignment:.leading)
                             }.buttonStyle(.plain).matchedTransitionSource(id:edge.id,in:transition)
@@ -65,7 +95,7 @@ struct BookDetailSections: View {
                 }
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:220),alignment:.leading)],alignment:.leading,spacing:16) {
                     ForEach(staff.edges.prefix(4)) { edge in
-                        Button { person = BookPersonRoute(edge:edge,staff:true) } label: { BookPersonRow(edge:edge,owner:owner) }
+                        Button { person = BookPersonRoute(edge:edge,staff:true) } label: { BookPersonRow(edge:edge,owner:owner,context:workContext) }
                             .buttonStyle(.plain).matchedTransitionSource(id:edge.id,in:transition)
                     }
                 }
@@ -82,7 +112,16 @@ struct BookDetailSections: View {
                                 VStack(alignment:.leading,spacing:6) {
                                     Poster(work:relation.node.catalogWork).frame(width:120,height:180)
                                     Text(relation.title).font(.caption).foregroundStyle(theme?.secondary.color ?? .secondary)
-                                    Text(relation.node.title.display).font(.subheadline).lineLimit(2)
+                                    TQTranslatedText(
+                                        sourceText:relation.node.title.display,
+                                        scope:"title",
+                                        priority:.normal,
+                                        context:TranslationContext(kindLabel:relation.node.catalogWork.kind.title,year:relation.node.catalogWork.year),
+                                        debounceMs:140,
+                                        accent:theme?.accent.color ?? Color.accentColor
+                                    )
+                                    .font(.subheadline)
+                                    .lineLimit(2)
                                 }.frame(width:120,alignment:.leading)
                             }.buttonStyle(.plain).matchedTransitionSource(id:relation.node.catalogWork.id,in:transition)
                         }
@@ -91,11 +130,22 @@ struct BookDetailSections: View {
             }
             VStack(alignment:.leading,spacing:12) {
                 TQSectionHeader("书籍资料")
-                if let date = details.startDate?.display, !date.isEmpty { LabeledContent("开始发行",value:date) }
-                if let date = details.endDate?.display, !date.isEmpty { LabeledContent("完结日期",value:date) }
-                if let n = details.volumes, n > 0 { LabeledContent("总卷数",value:"\(n) 卷") }
-                if let n = details.chapters, n > 0 { LabeledContent("总话数",value:"\(n) 话") }
-                if let name = details.title.native { LabeledContent("原名",value:name) }
+                if !metadataFacts.isEmpty {
+                    if horizontalSizeClass == .regular && !dynamicTypeSize.isAccessibilitySize {
+                        LazyVGrid(columns:[GridItem(.flexible(),alignment:.topLeading),GridItem(.flexible(),alignment:.topLeading)],alignment:.leading,spacing:14) {
+                            ForEach(metadataFacts,id:\.label) { fact in
+                                VStack(alignment:.leading,spacing:5) {
+                                    Text(fact.label).font(.caption).foregroundStyle(theme?.secondary.color ?? .secondary)
+                                    Text(fact.value).foregroundStyle(theme?.primary.color ?? .primary).font(.subheadline).textSelection(.enabled)
+                                }.frame(maxWidth:.infinity,alignment:.topLeading)
+                            }
+                        }
+                    } else {
+                        ForEach(metadataFacts,id:\.label) { fact in
+                            LabeledContent(fact.label,value:fact.value)
+                        }
+                    }
+                }
                 if let names = details.synonyms, !names.isEmpty {
                     DisclosureGroup("别名") { Text(names.joined(separator:"\n")).frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled) }
                 }
@@ -149,13 +199,31 @@ private struct BookPersonImage: View {
 }
 private struct BookPersonRow: View {
     @Environment(\.browserTheme) private var theme
-    let edge:BookDetails.PersonEdge; let owner:String
+    let edge:BookDetails.PersonEdge; let owner:String; var context:TranslationContext? = nil
     var body:some View {
+        let translationContext = context ?? .none
         HStack(spacing:12) {
             BookPersonImage(person:edge.node,owner:owner).frame(width:52,height:64).clipShape(.rect(cornerRadius:TQ.Radius.poster))
             VStack(alignment:.leading,spacing:4) {
-                Text(edge.node.displayName).font(.subheadline.weight(.medium))
-                Text(edge.roleTitle).font(.caption).foregroundStyle(theme?.secondary.color ?? .secondary)
+                TQTranslatedText(
+                    sourceText:edge.node.displayName,
+                    scope:"person_name",
+                    priority:.normal,
+                    context:translationContext,
+                    debounceMs:120,
+                    accent:theme?.accent.color ?? Color.accentColor
+                )
+                .font(.subheadline.weight(.medium))
+                TQTranslatedText(
+                    sourceText:edge.roleTitle,
+                    scope:"person_role",
+                    priority:.normal,
+                    context:translationContext,
+                    debounceMs:120,
+                    accent:theme?.accent.color ?? Color.accentColor
+                )
+                .font(.caption)
+                .foregroundStyle(theme?.secondary.color ?? .secondary)
             }
             Spacer(minLength:0)
         }.frame(maxWidth:.infinity,alignment:.leading)
@@ -173,11 +241,12 @@ private struct BookPeopleView: View {
     @State private var selected:BookPersonRoute?
     @Namespace private var transition
     var body:some View {
+        let workContext = TranslationContext(workTitle:work.title,kindLabel:work.kind.title,year:work.year)
         NavigationStack {
             ScrollView {
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:220),alignment:.leading)],alignment:.leading,spacing:16) {
                     ForEach(edges) { edge in
-                        Button { selected = BookPersonRoute(edge:edge,staff:staff) } label: { BookPersonRow(edge:edge,owner:owner) }
+                        Button { selected = BookPersonRoute(edge:edge,staff:staff) } label: { BookPersonRow(edge:edge,owner:owner,context:workContext) }
                             .buttonStyle(.plain).matchedTransitionSource(id:edge.id,in:transition)
                     }
                 }
@@ -197,13 +266,17 @@ private struct BookPeopleView: View {
                     .modifier(OptionalBrowserTheme(theme:theme))
                     .navigationTransition(.zoom(sourceID:route.edge.id,in:transition))
             }
+            .frame(idealWidth:700,idealHeight:820)
+            .presentationSizing(.fitted)
             .presentationDetents([.large])
     }
     private func load() async {
         loading = true; error = nil; defer { loading = false }
         do {
             var result = try await AniListAPI.shared.bookPeople(id:id,staff:staff,page:page+1)
-            do { result = try await Intelligence.shared.translatedPeople(result,work:work) } catch is CancellationError { throw CancellationError() } catch { self.error = "资料翻译失败：" + error.localizedDescription }
+            if !TranslationService.shared.canTranslate, Intelligence.shared.available {
+                do { result = try await Intelligence.shared.translatedPeople(result,work:work) } catch is CancellationError { throw CancellationError() } catch { self.error = "资料翻译失败：" + error.localizedDescription }
+            }
             try Task.checkCancellation()
             var seen = Set(edges.map(\.id)); edges += result.edges.filter { seen.insert($0.id).inserted }
             page += 1; more = result.pageInfo?.hasNextPage == true
@@ -213,6 +286,7 @@ private struct BookPeopleView: View {
 private struct BookPersonView: View {
     let route:BookPersonRoute; let owner:String; let work:Work
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.browserTheme) private var theme
     @State private var translatedEdge:BookDetails.PersonEdge?
     @State private var works:[Media] = []
     @State private var page = 0
@@ -223,25 +297,63 @@ private struct BookPersonView: View {
     @Namespace private var transition
     var body:some View {
         let edge = translatedEdge ?? route.edge
+        let personContext = TranslationContext(workTitle:work.title,kindLabel:work.kind.title,isMetadata:true)
         NavigationStack {
             ScrollView {
                 VStack(alignment:.leading,spacing:20) {
                     HStack(alignment:.top,spacing:16) {
                         BookPersonImage(person:edge.node,owner:owner).frame(width:120,height:160).clipShape(.rect(cornerRadius:TQ.Radius.poster))
                         VStack(alignment:.leading,spacing:8) {
-                            Text(edge.node.displayName).font(.title2.bold())
-                            Text(edge.roleTitle).foregroundStyle(.secondary)
+                            TQTranslatedText(
+                                sourceText:edge.node.displayName,
+                                scope:"person_name",
+                                priority:.critical,
+                                context:personContext,
+                                debounceMs:0,
+                                accent:theme?.accent.color ?? Color.accentColor
+                            )
+                            .font(.title2.bold())
+                            TQTranslatedText(
+                                sourceText:edge.roleTitle,
+                                scope:"person_role",
+                                priority:.critical,
+                                context:personContext,
+                                debounceMs:0,
+                                accent:theme?.accent.color ?? Color.accentColor
+                            )
+                            .foregroundStyle(theme?.secondary.color ?? .secondary)
                         }
                     }
                     if let description = edge.node.description, !description.isEmpty {
-                        Text(MediaLanguage.plainText(description.replacingOccurrences(of:"~!",with:"").replacingOccurrences(of:"!~",with:""))).textSelection(.enabled)
+                        let cleanedDescription = MediaLanguage.plainText(description.replacingOccurrences(of:"~!",with:"").replacingOccurrences(of:"!~",with:""))
+                        if !cleanedDescription.isEmpty {
+                            TQTranslatedLongText(
+                                sourceText:cleanedDescription,
+                                scope:"person_bio",
+                                context:TranslationContext(workTitle:work.title,kindLabel:work.kind.title),
+                                lineLimit:nil,
+                                ink:theme?.primary.color ?? .primary,
+                                accent:theme?.accent.color ?? Color.accentColor
+                            )
+                        }
                     }
                     if !works.isEmpty {
                         TQSectionHeader(route.staff ? "参与作品" : "登场作品")
                         LazyVGrid(columns:[GridItem(.adaptive(minimum:120),alignment:.top)],alignment:.leading,spacing:16) {
                             ForEach(works) { media in
                                 Button { selected = media.catalogWork } label: {
-                                    VStack(alignment:.leading,spacing:6) { Poster(work:media.catalogWork).aspectRatio(2/3,contentMode:.fit); Text(media.title.display).font(.subheadline).lineLimit(2) }
+                                    VStack(alignment:.leading,spacing:6) {
+                                        Poster(work:media.catalogWork).aspectRatio(2/3,contentMode:.fit)
+                                        TQTranslatedText(
+                                            sourceText:media.title.display,
+                                            scope:"title",
+                                            priority:.normal,
+                                            context:TranslationContext(kindLabel:media.catalogWork.kind.title,year:media.catalogWork.year),
+                                            debounceMs:140,
+                                            accent:theme?.accent.color ?? Color.accentColor
+                                        )
+                                        .font(.subheadline).lineLimit(2)
+                                    }
                                 }.buttonStyle(.plain).matchedTransitionSource(id:media.catalogWork.id,in:transition)
                             }
                         }
@@ -258,24 +370,43 @@ private struct BookPersonView: View {
                     }
                 }
         }.task {
-            do {
-                let people = try await Intelligence.shared.translatedPeople(.init(edges:[route.edge]),work:work)
-                try Task.checkCancellation(); translatedEdge = people.edges.first
-            } catch is CancellationError { return } catch { self.error = error.localizedDescription }
-            if page == 0 { await load() }
+            async let initialWorks: Void = loadInitial()
+            if !TranslationService.shared.canTranslate, Intelligence.shared.available {
+                do {
+                    let people = try await Intelligence.shared.translatedPeople(.init(edges:[route.edge]),work:work)
+                    try Task.checkCancellation(); translatedEdge = people.edges.first
+                } catch is CancellationError {} catch { self.error = error.localizedDescription }
+            }
+            await initialWorks
         }
             .sheet(item:$selected) { target in WorkSheet(work:target).frame(idealWidth:700,idealHeight:1100).presentationSizing(.fitted).presentationDetents([.large]).navigationTransition(.zoom(sourceID:target.id,in:transition)) }
+            .frame(idealWidth:700,idealHeight:820)
+            .presentationSizing(.fitted)
             .presentationDetents([.large])
+    }
+    private func loadInitial() async {
+        if page == 0 { await load() }
     }
     private func load() async {
         guard !loading else { return }; loading = true; error = nil; defer { loading = false }
         do {
             let result = try await AniListAPI.shared.personWorks(id:route.edge.node.id,staff:route.staff,page:page+1)
             try Task.checkCancellation()
-            var media = result.media
-            do { media = try await Intelligence.shared.translatedRelated(media,work:work) } catch is CancellationError { throw CancellationError() } catch { self.error = "资料翻译失败：" + error.localizedDescription }
-            var seen = Set(works.map(\.id)); works += media.filter { seen.insert($0.id).inserted }
+            var seen = Set(works.map(\.id))
+            let incoming = result.media.filter { seen.insert($0.id).inserted }
+            works += incoming
             page += 1; more = result.hasNextPage
+            if !TranslationService.shared.canTranslate, Intelligence.shared.available, !incoming.isEmpty {
+                do {
+                    let translated = try await Intelligence.shared.translatedRelated(incoming,work:work)
+                    try Task.checkCancellation()
+                    let byID = Dictionary(uniqueKeysWithValues:translated.map { ($0.id,$0) })
+                    for index in works.indices {
+                        if let updated = byID[works[index].id] { works[index] = updated }
+                    }
+                } catch is CancellationError { throw CancellationError() }
+                catch { self.error = "资料翻译失败：" + error.localizedDescription }
+            }
         } catch is CancellationError {} catch { self.error = error.localizedDescription }
     }
 }
@@ -301,11 +432,23 @@ struct ScreenCreditsSection: View {
                 people(credits.crew,cast:false)
             }
             if !credits.facts.isEmpty {
+                let metadataContext = TranslationContext(workTitle:work.title,kindLabel:work.kind.title,year:work.year,isMetadata:true)
                 LazyVGrid(columns:[GridItem(.flexible(),alignment:.topLeading),GridItem(.flexible(),alignment:.topLeading)],alignment:.leading,spacing:16) {
                     ForEach(["类型","首播","制作公司","播出平台"].filter { credits.facts[$0] != nil },id:\.self) { key in
                         VStack(alignment:.leading,spacing:5) {
                             Text(key).font(.caption).foregroundStyle(theme?.secondary.color ?? .secondary)
-                            Text(credits.facts[key] ?? "").foregroundStyle(theme?.primary.color ?? .primary).font(.subheadline).lineLimit(2).truncationMode(.tail)
+                            TQTranslatedText(
+                                sourceText:credits.facts[key] ?? "",
+                                scope:"metadata",
+                                priority:.normal,
+                                context:metadataContext,
+                                debounceMs:100,
+                                accent:theme?.accent.color ?? Color.accentColor
+                            )
+                            .foregroundStyle(theme?.primary.color ?? .primary)
+                            .font(.subheadline)
+                            .lineLimit(2)
+                            .truncationMode(.tail)
                         }.frame(maxWidth:.infinity,alignment:.topLeading)
                     }
                 }
@@ -315,11 +458,17 @@ struct ScreenCreditsSection: View {
             if let error { TQBanner(kind:.warning,message:error,actionTitle:"重试演职员资料",action:{ revision += 1 }) }
         }
         .task(id:revision) {
+            if revision == 0 {
+                do { try await Task.sleep(for:.milliseconds(260)) } catch { return }
+            }
             loading = true; error = nil; defer { loading = false }
             do {
                 let value = try await CatalogAPI.shared.screenCredits(work)
                 try Task.checkCancellation(); credits = value
-                credits = try await Intelligence.shared.translatedCredits(value,work:work); error = nil
+                if !TranslationService.shared.canTranslate, Intelligence.shared.available {
+                    credits = try await Intelligence.shared.translatedCredits(value,work:work)
+                }
+                error = nil
             } catch is CancellationError {} catch { self.error = error.localizedDescription }
         }
         .sheet(item:$selected) { person in
@@ -329,7 +478,8 @@ struct ScreenCreditsSection: View {
         }
     }
     private func people(_ people:[ScreenPerson],cast:Bool) -> some View {
-        ScrollView(.horizontal) {
+        let personContext = TranslationContext(workTitle:work.title,kindLabel:work.kind.title,year:work.year)
+        return ScrollView(.horizontal) {
             LazyHStack(alignment:.top,spacing:14) {
                 ForEach(people) { person in
                     Button { selectedCreditGroup = cast ? "cast" : "crew"; selected = person } label: {
@@ -337,13 +487,30 @@ struct ScreenCreditsSection: View {
                             CachedArtwork(address:person.image,cacheOwner:work.id)
                                 .frame(width:cast ? 104 : 72,height:cast ? 140 : 96)
                                 .clipShape(.rect(cornerRadius:TQ.Radius.poster))
-                            Text(person.name).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.tail)
+                            TQTranslatedText(
+                                sourceText:person.name,
+                                scope:"person_name",
+                                priority:.normal,
+                                context:personContext,
+                                debounceMs:120,
+                                accent:theme?.accent.color ?? Color.accentColor
+                            )
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                             if cast && !person.role.isEmpty {
-                                Text(person.role)
-                                    .font(.caption)
-                                    .foregroundStyle(theme?.secondary.color ?? .secondary)
-                                    .lineLimit(2)
-                                    .truncationMode(.tail)
+                                TQTranslatedText(
+                                    sourceText:person.role,
+                                    scope:"person_role",
+                                    priority:.normal,
+                                    context:personContext,
+                                    debounceMs:120,
+                                    accent:theme?.accent.color ?? Color.accentColor
+                                )
+                                .font(.caption)
+                                .foregroundStyle(theme?.secondary.color ?? .secondary)
+                                .lineLimit(2)
+                                .truncationMode(.tail)
                             }
                         }.frame(width:cast ? 104 : 72,alignment:.leading)
                     }.buttonStyle(.plain)
@@ -366,20 +533,61 @@ private struct ScreenPersonView: View {
     @State private var selected:Work?
     @Namespace private var transition
     var body:some View {
+        let personContext = TranslationContext(workTitle:work.title,kindLabel:work.kind.title,year:work.year)
         NavigationStack {
             ScrollView {
                 VStack(alignment:.leading,spacing:20) {
                     HStack(alignment:.top,spacing:16) {
                         CachedArtwork(address:person.image,cacheOwner:work.id).frame(width:120,height:160).clipShape(.rect(cornerRadius:TQ.Radius.poster))
-                        VStack(alignment:.leading,spacing:8) { Text(person.name).font(.title2.bold()); Text(person.role).foregroundStyle(theme?.secondary.color ?? .secondary) }
+                        VStack(alignment:.leading,spacing:8) {
+                            TQTranslatedText(
+                                sourceText:person.name,
+                                scope:"person_name",
+                                priority:.critical,
+                                context:personContext,
+                                debounceMs:0,
+                                accent:theme?.accent.color ?? Color.accentColor
+                            )
+                            .font(.title2.bold())
+                            TQTranslatedText(
+                                sourceText:person.role,
+                                scope:"person_role",
+                                priority:.critical,
+                                context:personContext,
+                                debounceMs:0,
+                                accent:theme?.accent.color ?? Color.accentColor
+                            )
+                            .foregroundStyle(theme?.secondary.color ?? .secondary)
+                        }
                     }
-                    if !biography.text.isEmpty { TQSectionHeader("人物简介"); Text(MediaLanguage.plainText(biography.text)).textSelection(.enabled) }
+                    if !biography.text.isEmpty {
+                        TQTranslatedLongText(
+                            sourceText:biography.text,
+                            scope:"person_bio",
+                            context:TranslationContext(workTitle:work.title,kindLabel:work.kind.title),
+                            lineLimit:nil,
+                            ink:theme?.primary.color ?? .primary,
+                            accent:theme?.accent.color ?? Color.accentColor,
+                            headerTitle:"人物简介"
+                        )
+                    }
                     if !biography.works.isEmpty {
                         TQSectionHeader("参与作品")
                         LazyVGrid(columns:[GridItem(.adaptive(minimum:120),alignment:.top)],alignment:.leading,spacing:16) {
                             ForEach(biography.works) { item in
                                 Button { selected = item } label: {
-                                    VStack(alignment:.leading,spacing:6) { Poster(work:item).aspectRatio(2/3,contentMode:.fit); Text(item.title).font(.subheadline).lineLimit(2) }
+                                    VStack(alignment:.leading,spacing:6) {
+                                        Poster(work:item).aspectRatio(2/3,contentMode:.fit)
+                                        TQTranslatedText(
+                                            sourceText:item.title,
+                                            scope:"title",
+                                            priority:.normal,
+                                            context:TranslationContext(kindLabel:item.kind.title,year:item.year),
+                                            debounceMs:140,
+                                            accent:theme?.accent.color ?? Color.accentColor
+                                        )
+                                        .font(.subheadline).lineLimit(2)
+                                    }
                                 }.buttonStyle(.plain).matchedTransitionSource(id:item.id,in:transition)
                             }
                         }
@@ -395,12 +603,19 @@ private struct ScreenPersonView: View {
                             .keyboardShortcut(.cancelAction)
                     }
                 }
-        }.presentationDetents([.large])
+        }
+            .frame(idealWidth:700,idealHeight:820)
+            .presentationSizing(.fitted)
+            .presentationDetents([.large])
             .task(id:revision) {
                 loading = true; error = nil; defer { loading = false }
                 do {
                     var value = try await CatalogAPI.shared.screenBiography(id:person.id)
                     try Task.checkCancellation(); biography = value
+                    guard !TranslationService.shared.canTranslate, Intelligence.shared.available else {
+                        error = nil
+                        return
+                    }
                     var fields = ["biography":value.text]
                     for item in value.works { fields[item.id] = item.title }
                     var context = work; context.overview += "\nPerson: \(person.name); role: \(person.role)"

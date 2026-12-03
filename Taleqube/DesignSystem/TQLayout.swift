@@ -37,8 +37,13 @@ extension View {
             .overlay { RoundedRectangle(cornerRadius: TQ.Radius.card).strokeBorder(.primary.opacity(0.06), lineWidth: 0.5) }
     }
 
-    /// Register custom column headers with the scroll edge so the system's
-    /// variable blur includes the status-bar safe area and fades into content.
+    /// Register custom column filter bars with the native translucent scroll edge so
+    /// content flows behind the floating glass controls with soft progressive blur.
+    ///
+    /// Design constraint: NEVER replace this with a solid opaque background header
+    /// (e.g. `Color(.systemBackground)` + `Divider` in a `VStack`) above the `ScrollView`.
+    /// Prevent top-bounce jitter by keeping the navigation bar height constant (`.inline`),
+    /// fixing filter-bar height (`44pt`), and giving `WorkShelf` rows deterministic heights.
     func shelfTopBar<Bar: View>(@ViewBuilder content: () -> Bar) -> some View {
         self
             .safeAreaBar(edge: .top, spacing: 0, content: content)

@@ -1,15 +1,33 @@
 import SwiftUI
 import CryptoKit
 import ImageIO
+#if canImport(UIKit)
+import UIKit
+#endif
+#if canImport(CoreImage)
+import CoreImage
+import CoreImage.CIFilterBuiltins
+#endif
 
 // NSCache shares prepared images between loaders; each view owns its displayed image.
 final class DecodedArtworkCache: @unchecked Sendable {
+    static let buckets = [256,384,512,768,1024,1536,2048,4096,8192]
     private let storage = NSCache<NSString,UIImage>()
-    init() { storage.totalCostLimit = 64 * 1_048_576 }
+    init() { storage.totalCostLimit = 128 * 1_048_576 }
     func image(for address:String) -> UIImage? { storage.object(forKey:address as NSString) }
+    func bestImage(for address:String,pixels:Int) -> UIImage? {
+        if let exact = storage.object(forKey:"\(address)|\(pixels)" as NSString) { return exact }
+        guard pixels > 0 else { return nil }
+        if let index = Self.buckets.firstIndex(of:pixels) {
+            if index + 1 < Self.buckets.count, let larger = storage.object(forKey:"\(address)|\(Self.buckets[index + 1])" as NSString) { return larger }
+            if index > 0, let smaller = storage.object(forKey:"\(address)|\(Self.buckets[index - 1])" as NSString) { return smaller }
+        }
+        return nil
+    }
     func store(_ image:UIImage,for address:String,cost:Int) { storage.setObject(image,forKey:address as NSString,cost:cost) }
     func remove(_ address:String) {
-        for size in [0,256,512,1024,2048,4096,8192] { storage.removeObject(forKey:"\(address)|\(size)" as NSString) }
+        storage.removeObject(forKey:"\(address)|0" as NSString)
+        for size in Self.buckets { storage.removeObject(forKey:"\(address)|\(size)" as NSString) }
     }
     func clear() { storage.removeAllObjects() }
 }
@@ -21,6 +39,15 @@ private enum ArtworkDecoder {
         queue.maxConcurrentOperationCount = 4; queue.qualityOfService = .userInitiated
         return queue
     }()
+    static func isValidImageData(_ data:Data) -> Bool {
+        guard !data.isEmpty else { return false }
+        #if canImport(UIKit)
+        guard let source = CGImageSourceCreateWithData(data as CFData,[kCGImageSourceShouldCache:false] as CFDictionary) else { return false }
+        return CGImageSourceGetCount(source) > 0
+        #else
+        return UIImage(data:data) != nil
+        #endif
+    }
     static func decode(_ data:Data,pixels:Int) async throws -> UIImage {
         try await withCheckedThrowingContinuation { continuation in
             queue.addOperation {
@@ -29,7 +56,8 @@ private enum ArtworkDecoder {
                     let image:UIImage?
                     if pixels > 0, let source = CGImageSourceCreateWithData(data as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),
                        let thumbnail = CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:pixels,kCGImageSourceShouldCacheImmediately:true] as CFDictionary) {
-                        image = UIImage(cgImage:thumbnail)
+                        let raw = UIImage(cgImage:thumbnail)
+                        image = raw.preparingForDisplay() ?? raw
                     } else { image = UIImage(data:data)?.preparingForDisplay() }
                     #else
                     let image = UIImage(data:data)?.preparingForDisplay()
@@ -42,17 +70,63 @@ private enum ArtworkDecoder {
     }
 }
 
-enum ArtworkRetention { case standard, preferred }
+enum ArtworkRetention: Sendable { case standard, preferred }
 
 actor PosterCache {
     static let shared = PosterCache()
+    #if canImport(UIKit)
+    private final class NotificationObserverBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var tokens: [NSObjectProtocol] = []
+        func store(_ newTokens: [NSObjectProtocol]) {
+            lock.lock()
+            tokens.append(contentsOf: newTokens)
+            lock.unlock()
+        }
+        deinit {
+            lock.lock()
+            let current = tokens
+            tokens.removeAll()
+            lock.unlock()
+            for token in current {
+                NotificationCenter.default.removeObserver(token)
+            }
+        }
+    }
+    private nonisolated let lifecycleObservers = NotificationObserverBox()
+    #endif
+    init() {
+        #if canImport(UIKit)
+        let center = NotificationCenter.default
+        let memoryToken = center.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.decoded.clear()
+            BlurredArtworkCache.shared.clear()
+        }
+        let resignToken = center.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            Task.detached(priority: .utility) {
+                await self.flushOwnersNow()
+            }
+        }
+        lifecycleObservers.store([memoryToken, resignToken])
+        #endif
+    }
     nonisolated static func pixelBucket(_ pixels:Int) -> Int {
-        pixels <= 0 ? 0 : [256,512,1024,2048,4096,8192].first(where:{ $0 >= pixels }) ?? 8192
+        pixels <= 0 ? 0 : DecodedArtworkCache.buckets.first(where:{ $0 >= pixels }) ?? 8192
     }
     static let limitKey = "artwork.cacheLimitMB"
     private let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
+        configuration.httpMaximumConnectionsPerHost = 16
         return URLSession(configuration:configuration)
     }()
     private var pending: [String:Task<Data,Error>] = [:]
@@ -126,25 +200,40 @@ actor PosterCache {
         try JSONEncoder().encode(Ownership(addresses:owners,invalidated:invalidated)).write(to:ownerFile,options:.atomic)
     }
     private var ownerWrite:Task<Void,Never>?
-    private func registerOwner(_ owner:String?,address:String) async {
+    private var ownerWriteRevision = UUID()
+    private func registerOwner(_ owner:String?,address:String) {
         loadOwners()
-        if let owner, owners[owner,default:[]].insert(address).inserted, ownerWrite == nil {
-            ownerWrite = Task {
-                await Task.yield()
-                guard !Task.isCancelled else { return }
-                ownerWrite = nil
-                do { try saveOwners() }
-                catch { await DiagnosticLog.shared.record("warning",component:"artwork-cache",message:"图片缓存索引写入失败：" + error.localizedDescription) }
-            }
+        guard let owner, owners[owner,default:[]].insert(address).inserted else { return }
+        ownerWrite?.cancel()
+        let revision = UUID()
+        ownerWriteRevision = revision
+        ownerWrite = Task { [weak self] in
+            try? await Task.sleep(for:.seconds(1.5))
+            guard !Task.isCancelled, let self else { return }
+            await self.flushOwners(revision:revision)
         }
-        await ownerWrite?.value
+    }
+    private func flushOwners(revision:UUID) async {
+        guard ownerWriteRevision == revision else { return }
+        ownerWrite = nil
+        do { try saveOwners() }
+        catch { await DiagnosticLog.shared.record("warning",component:"artwork-cache",message:"图片缓存索引写入失败：" + error.localizedDescription) }
+    }
+    func flushOwnersNow() async {
+        guard ownerWrite != nil else { return }
+        ownerWrite?.cancel()
+        ownerWrite = nil
+        ownerWriteRevision = UUID()
+        do { try saveOwners() }
+        catch { await DiagnosticLog.shared.record("warning",component:"artwork-cache",message:"图片缓存索引写入失败：" + error.localizedDescription) }
     }
     private var limit: Int { max(0, UserDefaults.standard.object(forKey:Self.limitKey) as? Int ?? 512) * 1_048_576 }
     func data(for address:String,owner:String? = nil,retention:ArtworkRetention = .standard) async throws -> Data {
-        let ownerGeneration = generation, ownerRemoval = removals[address]
-        await registerOwner(owner,address:address)
+        try await loadData(for:address,owner:owner,retention:retention,validateDisk:true).data
+    }
+    private func loadData(for address:String,owner:String?,retention:ArtworkRetention,validateDisk:Bool) async throws -> (data:Data,fromDisk:Bool) {
+        registerOwner(owner,address:address)
         try Task.checkCancellation()
-        guard generation == ownerGeneration, removals[address] == ownerRemoval else { throw CancellationError() }
         do { try register(address,retention:retention); try trim() }
         catch { await DiagnosticLog.shared.record("warning",component:"artwork-cache",message:"图片缓存整理失败：" + error.localizedDescription) }
         guard let url = URL(string:address), url.scheme == "https" else { throw URLError(.badURL) }
@@ -155,17 +244,17 @@ actor PosterCache {
             try? FileManager.default.removeItem(at:file)
             forgetFile(file)
         }
-        if let data = try? Data(contentsOf:file), UIImage(data:data) != nil {
+        if let data = try? Data(contentsOf:file), !data.isEmpty, (!validateDisk || ArtworkDecoder.isValidImageData(data)) {
             rememberFile(file,size:data.count,date:diskEntries?[file]?.date ?? Date())
             touch(address)
-            return data
+            return (data,true)
         }
         // A partial or obsolete disk entry must not make this URL fail forever.
         if FileManager.default.fileExists(atPath:file.path) {
             try? FileManager.default.removeItem(at:file)
             forgetFile(file)
         }
-        if let task = pending[address] { return try await task.value }
+        if let task = pending[address] { return (try await task.value,false) }
         let revision = generation
         let version = UUID(); addressVersions[address] = version
         let session = self.session
@@ -180,7 +269,7 @@ actor PosterCache {
                         try await Task.sleep(for:.seconds(attempt + 1))
                         continue
                     }
-                    guard (200..<300).contains(response.statusCode), UIImage(data:data) != nil else { throw URLError(.cannotDecodeContentData) }
+                    guard (200..<300).contains(response.statusCode), ArtworkDecoder.isValidImageData(data) else { throw URLError(.cannotDecodeContentData) }
                     return data
                 } catch {
                     try Task.checkCancellation()
@@ -211,23 +300,9 @@ actor PosterCache {
                 await DiagnosticLog.shared.record("warning",component:"artwork-cache",message:"图片缓存写入失败：" + error.localizedDescription)
             }
         }
-        return data
+        return (data,false)
     }
-    /// Decode and prepare bitmap storage on the cache actor, away from SwiftUI.
-    func image(for address:String,owner:String? = nil,retention:ArtworkRetention = .standard,maxPixelSize:Int = 0) async throws -> UIImage {
-        let pixels = Self.pixelBucket(maxPixelSize)
-        let cacheKey = "\(address)|\(pixels)"
-        let ownerGeneration = generation, ownerRemoval = removals[address]
-        await registerOwner(owner,address:address)
-        try Task.checkCancellation()
-        guard generation == ownerGeneration, removals[address] == ownerRemoval else { throw CancellationError() }
-        do { try register(address,retention:retention) }
-        catch { await DiagnosticLog.shared.record("warning",component:"artwork-cache",message:"图片缓存升级失败：" + error.localizedDescription) }
-        if let image = decoded.image(for:cacheKey) { touch(address); return image }
-        let revision = generation, removal = removals[address]
-        let bytes = try await data(for:address,owner:owner,retention:retention)
-        guard generation == revision, removals[address] == removal else { throw CancellationError() }
-        if let image = decoded.image(for:cacheKey) { return image }
+    private func decodeImage(_ bytes:Data,address:String,cacheKey:String,pixels:Int,revision:UUID,removal:UUID?) async throws -> UIImage {
         let task:Task<UIImage,Error>
         let ownsTask:Bool
         if let existing = decoding[cacheKey] { task = existing; ownsTask = false }
@@ -236,20 +311,86 @@ actor PosterCache {
             decoding[cacheKey] = task; ownsTask = true
         }
         defer { if ownsTask, generation == revision, removals[address] == removal { decoding[cacheKey] = nil } }
-        let prepared = try await task.value
+        return try await task.value
+    }
+    /// Decode and prepare bitmap storage on the cache actor, away from SwiftUI.
+    func image(for address:String,owner:String? = nil,retention:ArtworkRetention = .standard,maxPixelSize:Int = 0) async throws -> UIImage {
+        let pixels = Self.pixelBucket(maxPixelSize)
+        let cacheKey = "\(address)|\(pixels)"
+        registerOwner(owner,address:address)
+        try Task.checkCancellation()
+        do { try register(address,retention:retention) }
+        catch { await DiagnosticLog.shared.record("warning",component:"artwork-cache",message:"图片缓存升级失败：" + error.localizedDescription) }
+        if let image = decoded.image(for:cacheKey) { touch(address); return image }
+        let revision = generation, removal = removals[address]
+        var loaded = try await loadData(for:address,owner:owner,retention:retention,validateDisk:false)
+        guard generation == revision, removals[address] == removal else { throw CancellationError() }
+        if let image = decoded.image(for:cacheKey) { return image }
+        let prepared: UIImage
+        do {
+            prepared = try await decodeImage(loaded.data,address:address,cacheKey:cacheKey,pixels:pixels,revision:revision,removal:removal)
+        } catch where loaded.fromDisk && !(error is CancellationError) {
+            try Task.checkCancellation()
+            guard generation == revision, removals[address] == removal else { throw CancellationError() }
+            let diskFile = file(for:key(for:address))
+            if FileManager.default.fileExists(atPath:diskFile.path) {
+                try? FileManager.default.removeItem(at:diskFile)
+                forgetFile(diskFile)
+            }
+            loaded = try await loadData(for:address,owner:owner,retention:retention,validateDisk:true)
+            guard generation == revision, removals[address] == removal else { throw CancellationError() }
+            prepared = try await decodeImage(loaded.data,address:address,cacheKey:cacheKey,pixels:pixels,revision:revision,removal:removal)
+        }
         try Task.checkCancellation()
         guard generation == revision, removals[address] == removal else { throw CancellationError() }
-        if limit > 0 { decoded.store(prepared,for:cacheKey,cost:prepared.cgImage.map { $0.bytesPerRow * $0.height } ?? bytes.count) }
+        if limit > 0 { decoded.store(prepared,for:cacheKey,cost:prepared.cgImage.map { $0.bytesPerRow * $0.height } ?? loaded.data.count) }
         return prepared
+    }
+    nonisolated func prefetch(_ addresses: [String], owner: String? = nil, retention: ArtworkRetention = .standard, maxPixelSize: Int = 0) {
+        let pixels = Self.pixelBucket(maxPixelSize)
+        var seen = Set<String>()
+        var pendingAddresses: [String] = []
+        pendingAddresses.reserveCapacity(min(8, addresses.count))
+        for address in addresses where !address.isEmpty {
+            guard seen.insert(address).inserted else { continue }
+            guard decoded.image(for: "\(address)|\(pixels)") == nil else { continue }
+            pendingAddresses.append(address)
+            if pendingAddresses.count >= 8 { break }
+        }
+        guard !pendingAddresses.isEmpty else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            guard let self else { return }
+            await withTaskGroup(of: Void.self) { group in
+                var iterator = pendingAddresses.makeIterator()
+                for _ in 0..<min(3, pendingAddresses.count) {
+                    if let next = iterator.next() {
+                        group.addTask(priority: .utility) {
+                            _ = try? await self.image(for: next, owner: owner, retention: retention, maxPixelSize: maxPixelSize)
+                        }
+                    }
+                }
+                while await group.next() != nil {
+                    if let next = iterator.next() {
+                        group.addTask(priority: .utility) {
+                            _ = try? await self.image(for: next, owner: owner, retention: retention, maxPixelSize: maxPixelSize)
+                        }
+                    }
+                }
+            }
+        }
     }
     func remove(_ addresses:[String],owners identities:Set<String> = []) throws {
         loadOwners()
         let registered = identities.flatMap { owners[$0] ?? [] }
         for id in identities { owners[id] = nil; invalidated[id] = Date() }
+        ownerWrite?.cancel(); ownerWrite = nil; ownerWriteRevision = UUID()
         try saveOwners()
         for address in Set(addresses + registered) where !address.isEmpty {
             addressVersions[address] = UUID(); removals[address] = UUID()
             decoded.remove(address)
+            #if canImport(UIKit)
+            ArtworkPaletteCache.shared.remove(address)
+            #endif
             for key in Array(decoding.keys) where key.hasPrefix(address + "|") { decoding.removeValue(forKey:key)?.cancel() }
             pending.removeValue(forKey:address)?.cancel()
             let key = key(for:address)
@@ -270,9 +411,13 @@ actor PosterCache {
     func clear() throws {
         generation = UUID()
         decoded.clear(); addressVersions.removeAll(); removals.removeAll()
+        #if canImport(UIKit)
+        ArtworkPaletteCache.shared.clear()
+        BlurredArtworkCache.shared.clear()
+        #endif
         decoding.values.forEach { $0.cancel() }; decoding.removeAll(); lastDiskTouch.removeAll()
         pending.values.forEach { $0.cancel() }; pending.removeAll()
-        ownerWrite?.cancel(); ownerWrite = nil
+        ownerWrite?.cancel(); ownerWrite = nil; ownerWriteRevision = UUID()
         owners = [:]; invalidated = [:]; ownersLoaded = true
         if FileManager.default.fileExists(atPath:ownerFile.path) { try FileManager.default.removeItem(at:ownerFile) }
         for path in [directory,preferredDirectory,legacyOwnerFile] {
@@ -425,24 +570,34 @@ struct CoverStatusBadge: View {
 struct Poster: View {
     let work: Work
     var showsBookBadge = true
+    var isPinching = false
     @Environment(\.displayScale) private var displayScale
     @State private var image: UIImage?
     @State private var loadedAddress: String?
+    @State private var frozenPixels: Int?
     var body: some View {
         GeometryReader { geometry in
-            let pixels = PosterCache.pixelBucket(Int(max(geometry.size.width,geometry.size.height) * displayScale))
+            let livePixels = PosterCache.pixelBucket(Int(max(geometry.size.width,geometry.size.height) * displayScale))
+            let pixels = isPinching ? (frozenPixels ?? livePixels) : livePixels
             let cache = PosterCache.shared.decoded
-            let displayedImage = (loadedAddress == work.image ? image : nil)
-                ?? cache.image(for:"\(work.image)|\(pixels)")
-                ?? cache.image(for:"\(work.image)|\(pixels / 2)")
-                ?? cache.image(for:"\(work.image)|\(pixels * 2)")
+            let exactHit = work.image.isEmpty ? nil : cache.image(for:"\(work.image)|\(pixels)")
+            let displayedImage = exactHit
+                ?? (loadedAddress == work.image ? image : nil)
+                ?? (work.image.isEmpty ? nil : cache.bestImage(for:work.image,pixels:pixels))
             ZStack {
                 Color(.tertiarySystemFill)
-                if let image = displayedImage { Image(uiImage:image).resizable().scaledToFill() }
+                if let image = displayedImage {
+                    Image(uiImage:image).resizable().scaledToFill()
+                        .frame(width:geometry.size.width,height:geometry.size.height)
+                }
                 else { Image(systemName:work.kind == .manga ? "book.closed" : "film").font(.largeTitle).foregroundStyle(.tertiary) }
             }.frame(width:geometry.size.width,height:geometry.size.height).clipped()
+            .onChange(of:isPinching) { _,pinching in
+                frozenPixels = pinching ? livePixels : nil
+            }
             .task(id:"\(work.image)|\(pixels)") {
                 guard !work.image.isEmpty else { return }
+                if PosterCache.shared.decoded.image(for:"\(work.image)|\(pixels)") != nil { return }
                 do {
                     let cached = try await PosterCache.shared.image(for:work.image,owner:work.id,retention:.preferred,maxPixelSize:pixels)
                     try Task.checkCancellation()
@@ -474,29 +629,135 @@ enum ArtworkTransition {
     }
 }
 
+final class BlurredArtworkCache: @unchecked Sendable {
+    static let shared = BlurredArtworkCache()
+    private final class Box {
+        weak var source: UIImage?
+        let blurred: UIImage
+        init(source:UIImage,blurred:UIImage) {
+            self.source = source
+            self.blurred = blurred
+        }
+    }
+    private let storage: NSCache<NSString,Box> = {
+        let cache = NSCache<NSString,Box>()
+        cache.totalCostLimit = 32 * 1_048_576
+        return cache
+    }()
+    #if canImport(CoreImage)
+    private let context = CIContext(options:[.useSoftwareRenderer:false])
+    #endif
+    private let queue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "Taleqube.ArtworkBlur"
+        queue.maxConcurrentOperationCount = 2
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
+
+    private func cacheKey(for image:UIImage,radius:CGFloat) -> NSString {
+        "\(ObjectIdentifier(image).hashValue)|\(Int((radius * 10).rounded()))" as NSString
+    }
+
+    func cached(for image:UIImage,radius:CGFloat) -> UIImage? {
+        guard let box = storage.object(forKey:cacheKey(for:image,radius:radius)),
+              box.source === image else { return nil }
+        return box.blurred
+    }
+
+    func blurred(_ image:UIImage,radius:CGFloat) async -> UIImage? {
+        let keyString = "\(ObjectIdentifier(image).hashValue)|\(Int((radius * 10).rounded()))"
+        if let box = storage.object(forKey:keyString as NSString), box.source === image { return box.blurred }
+        return await withCheckedContinuation { continuation in
+            queue.addOperation { [weak self] in
+                autoreleasepool {
+                    guard let self else { continuation.resume(returning:nil); return }
+                    let key = keyString as NSString
+                    if let box = self.storage.object(forKey:key), box.source === image {
+                        continuation.resume(returning:box.blurred)
+                        return
+                    }
+                    guard let rendered = self.render(image,radius:radius) else {
+                        continuation.resume(returning:nil)
+                        return
+                    }
+                    let cost = rendered.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+                    self.storage.setObject(Box(source:image,blurred:rendered),forKey:key,cost:cost)
+                    continuation.resume(returning:rendered)
+                }
+            }
+        }
+    }
+
+    func clear() { storage.removeAllObjects() }
+
+    private func render(_ image:UIImage,radius:CGFloat) -> UIImage? {
+        #if canImport(CoreImage)
+        guard radius > 0, let cgImage = image.cgImage else { return nil }
+        let source = CIImage(cgImage:cgImage)
+        let extent = source.extent
+        guard extent.width > 0, extent.height > 0 else { return nil }
+        let maxDimension: CGFloat = 512
+        let scale = min(1,maxDimension / max(extent.width,extent.height))
+        let working = scale < 1 ? source.transformed(by:CGAffineTransform(scaleX:scale,y:scale)) : source
+        let workingExtent = working.extent
+        let pixelScale = max(1,min(3,max(extent.width,extent.height) / 400))
+        let filter = CIFilter.gaussianBlur()
+        filter.inputImage = working.clampedToExtent()
+        filter.radius = max(0.5,Float(radius * scale * pixelScale))
+        guard let output = filter.outputImage?.cropped(to:workingExtent),
+              let rendered = context.createCGImage(output,from:workingExtent) else { return nil }
+        let raw = UIImage(cgImage:rendered,scale:image.scale,orientation:image.imageOrientation)
+        return raw.preparingForDisplay() ?? raw
+        #else
+        return nil
+        #endif
+    }
+}
+
 /// The banner keeps its own crop; only blurred artwork fills the space above it.
 struct TopExtendedArtwork: View {
     let image: UIImage
     let extensionHeight: CGFloat
     private let transitionHeight: CGFloat = 40
+    @State private var renderedTop: (id:ObjectIdentifier,image:UIImage)?
+    @State private var renderedSeam: (id:ObjectIdentifier,image:UIImage)?
+
+    private var blurredTop: UIImage? {
+        let id = ObjectIdentifier(image)
+        if renderedTop?.id == id { return renderedTop?.image }
+        return BlurredArtworkCache.shared.cached(for:image,radius:ArtworkTransition.topBlurRadius)
+    }
+
+    private var blurredSeam: UIImage? {
+        let id = ObjectIdentifier(image)
+        if renderedSeam?.id == id { return renderedSeam?.image }
+        return BlurredArtworkCache.shared.cached(for:image,radius:14)
+    }
 
     var body: some View {
+        let topImage = blurredTop
+        let seamImage = blurredSeam
         GeometryReader { proxy in
             let bannerHeight = max(1,proxy.size.height - extensionHeight)
             ZStack(alignment:.bottom) {
-                Image(uiImage:image).resizable().scaledToFill()
-                    .frame(width:proxy.size.width,height:proxy.size.height)
-                    .clipped().blur(radius:ArtworkTransition.topBlurRadius,opaque:true)
+                if let topImage {
+                    Image(uiImage:topImage).resizable().scaledToFill()
+                        .frame(width:proxy.size.width,height:proxy.size.height).clipped()
+                } else {
+                    Image(uiImage:image).resizable().scaledToFill()
+                        .frame(width:proxy.size.width,height:proxy.size.height)
+                        .clipped().blur(radius:ArtworkTransition.topBlurRadius,opaque:true)
+                }
                 ZStack(alignment:.top) {
                     Image(uiImage:image).resizable().scaledToFill()
                         .frame(width:proxy.size.width,height:bannerHeight).clipped()
-                    ForEach(1...3,id:\.self) { step in
-                        Image(uiImage:image).resizable().scaledToFill()
+                    if let seamImage {
+                        Image(uiImage:seamImage).resizable().scaledToFill()
                             .frame(width:proxy.size.width,height:bannerHeight).clipped()
-                            .blur(radius:CGFloat(step) * 8,opaque:true)
                             .mask {
                                 LinearGradient(stops:ArtworkTransition.fadeStops,startPoint:.top,endPoint:.bottom)
-                                    .frame(height:transitionHeight * CGFloat(4 - step) / 3)
+                                    .frame(height:transitionHeight)
                                     .frame(maxHeight:.infinity,alignment:.top)
                             }
                     }
@@ -512,6 +773,15 @@ struct TopExtendedArtwork: View {
             }
             .frame(width:proxy.size.width,height:proxy.size.height).clipped()
         }
+        .task(id:ObjectIdentifier(image)) {
+            let id = ObjectIdentifier(image)
+            async let top = BlurredArtworkCache.shared.blurred(image,radius:ArtworkTransition.topBlurRadius)
+            async let seam = BlurredArtworkCache.shared.blurred(image,radius:14)
+            let (topResult,seamResult) = await (top,seam)
+            guard !Task.isCancelled else { return }
+            if let topResult { renderedTop = (id,topResult) }
+            if let seamResult { renderedSeam = (id,seamResult) }
+        }
     }
 }
 
@@ -519,23 +789,44 @@ struct TopExtendedArtwork: View {
 struct ProgressiveArtwork: View {
     let image: UIImage
     var strength: CGFloat = 12
+    @State private var renderedBlur: (id:ObjectIdentifier,strength:CGFloat,image:UIImage)?
+
+    private var blurredImage: UIImage? {
+        let id = ObjectIdentifier(image)
+        if let renderedBlur, renderedBlur.id == id, renderedBlur.strength == strength { return renderedBlur.image }
+        return BlurredArtworkCache.shared.cached(for:image,radius:strength)
+    }
+
     var body: some View {
+        let blurred = blurredImage
         GeometryReader { proxy in
             ZStack {
-                artwork(proxy.size)
-                ForEach(1...3,id:\.self) { step in
-                    artwork(proxy.size).blur(radius:strength * CGFloat(step) / 3)
+                artwork(image,size:proxy.size)
+                if let blurred {
+                    artwork(blurred,size:proxy.size)
                         .mask {
-                            LinearGradient(stops:[.init(color:.clear,location:Double(step-1)*0.16+0.12),.init(color:.white,location:Double(step)*0.16+0.34)],startPoint:.top,endPoint:.bottom)
+                            LinearGradient(stops:[.init(color:.clear,location:0.08),.init(color:.white,location:0.82)],startPoint:.top,endPoint:.bottom)
+                                .frame(height:min(ArtworkTransition.bottomHeight,proxy.size.height))
+                                .frame(maxHeight:.infinity,alignment:.bottom)
+                        }
+                } else {
+                    artwork(image,size:proxy.size).blur(radius:strength)
+                        .mask {
+                            LinearGradient(stops:[.init(color:.clear,location:0.12),.init(color:.white,location:0.82)],startPoint:.top,endPoint:.bottom)
                                 .frame(height:min(ArtworkTransition.bottomHeight,proxy.size.height))
                                 .frame(maxHeight:.infinity,alignment:.bottom)
                         }
                 }
             }.clipped()
         }
+        .task(id:"\(ObjectIdentifier(image).hashValue)|\(Int((strength * 10).rounded()))") {
+            let id = ObjectIdentifier(image)
+            guard let result = await BlurredArtworkCache.shared.blurred(image,radius:strength), !Task.isCancelled else { return }
+            renderedBlur = (id,strength,result)
+        }
     }
-    private func artwork(_ size:CGSize) -> some View {
-        Image(uiImage:image).resizable().scaledToFill().frame(width:size.width,height:size.height).clipped()
+    private func artwork(_ source:UIImage,size:CGSize) -> some View {
+        Image(uiImage:source).resizable().scaledToFill().frame(width:size.width,height:size.height).clipped()
     }
 }
 
@@ -550,8 +841,32 @@ struct ArtworkThemeBackground: View {
             LinearGradient(colors:[theme.canvas.color,theme.bottom.color],startPoint:.top,endPoint:.bottom)
             RadialGradient(colors:[theme.accent.color.opacity(0.08),.clear],
                            center:.topTrailing,startRadius:0,endRadius:560)
-        }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
     }
+}
+
+final class ArtworkPaletteCache: @unchecked Sendable {
+    static let shared = ArtworkPaletteCache()
+    private final class Box {
+        let palette: ArtworkPalette
+        init(_ palette:ArtworkPalette) { self.palette = palette }
+    }
+    private let storage: NSCache<NSString,Box> = {
+        let cache = NSCache<NSString,Box>()
+        cache.countLimit = 256
+        return cache
+    }()
+    func palette(for address:String) -> ArtworkPalette? {
+        storage.object(forKey:address as NSString)?.palette
+    }
+    func store(_ palette:ArtworkPalette,for address:String) {
+        storage.setObject(Box(palette),forKey:address as NSString)
+    }
+    func remove(_ address:String) {
+        storage.removeObject(forKey:address as NSString)
+    }
+    func clear() { storage.removeAllObjects() }
 }
 
 extension ArtworkPalette {
@@ -566,15 +881,31 @@ struct ArtworkAmbientBackground: View {
     var cacheOwner:String?
     @Environment(\.colorScheme) private var scheme
     @State private var palette = ArtworkPalette.neutral
+    @State private var loadedAddress = ""
+    private var currentPalette: ArtworkPalette {
+        if loadedAddress == address { return palette }
+        return ArtworkPaletteCache.shared.palette(for:address) ?? .neutral
+    }
     var body: some View {
-        LinearGradient(colors:[palette.color(dark:scheme == .dark,intensity:intensity),Color(.systemGroupedBackground)],startPoint:.topLeading,endPoint:.bottomTrailing)
+        let active = currentPalette
+        LinearGradient(colors:[active.color(dark:scheme == .dark,intensity:intensity),Color(.systemGroupedBackground)],startPoint:.topLeading,endPoint:.bottomTrailing)
             .ignoresSafeArea()
-            .animation(.easeInOut(duration:0.5),value:palette)
+            .animation(.easeInOut(duration:0.5),value:active)
             .task(id:address) {
-                palette = .neutral
-                guard !address.isEmpty, let data = try? await PosterCache.shared.data(for:address,owner:cacheOwner,retention:.preferred) else { return }
+                if address.isEmpty {
+                    palette = .neutral; loadedAddress = ""
+                    return
+                }
+                if let cached = ArtworkPaletteCache.shared.palette(for:address) {
+                    palette = cached; loadedAddress = address
+                    return
+                }
+                palette = .neutral; loadedAddress = ""
+                guard let data = try? await PosterCache.shared.data(for:address,owner:cacheOwner,retention:.preferred) else { return }
                 let sampled = await Task.detached(priority:.utility) { ArtworkPalette.extract(data) }.value
-                guard !Task.isCancelled else { return }; palette = sampled
+                guard !Task.isCancelled else { return }
+                ArtworkPaletteCache.shared.store(sampled,for:address)
+                palette = sampled; loadedAddress = address
             }
     }
 }

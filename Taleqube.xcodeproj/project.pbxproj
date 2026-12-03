@@ -52,6 +52,8 @@
 		CB2026110400000000000002 = {isa = PBXBuildFile; fileRef = CA2026110400000000000002; };
 		CB2026110400000000000003 = {isa = PBXBuildFile; fileRef = CA2026110400000000000003; };
 		CB2026110400000000000004 = {isa = PBXBuildFile; fileRef = CA2026110400000000000004; };
+		FB2026120300000000000001 /* Taleqube/Core/TranslationEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA2026120300000000000001 /* Taleqube/Core/TranslationEngine.swift */; };
+		FB2026120300000000000002 /* Taleqube/DesignSystem/TQTranslationReveal.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA2026120300000000000002 /* Taleqube/DesignSystem/TQTranslationReveal.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -112,6 +114,8 @@
 		CA2026110400000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/Core/S3Transport.swift; sourceTree = SOURCE_ROOT; };
 		CA2026110400000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/Core/CloudSync.swift; sourceTree = SOURCE_ROOT; };
 		CA2026110400000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/Features/CloudSyncView.swift; sourceTree = SOURCE_ROOT; };
+		FA2026120300000000000001 /* Taleqube/Core/TranslationEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/Core/TranslationEngine.swift; sourceTree = "<group>"; };
+		FA2026120300000000000002 /* Taleqube/DesignSystem/TQTranslationReveal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/DesignSystem/TQTranslationReveal.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -148,6 +152,8 @@
 				AA0000000000000000000009 /* Taleqube/Features/MatchPickerView.swift */,
 				AA0000000000000000000008 /* Taleqube/Core/Artwork.swift */,
 				AA0000000000000000000007 /* Taleqube/Core/MediaLanguage.swift */,
+				FA2026120300000000000001 /* Taleqube/Core/TranslationEngine.swift */,
+				FA2026120300000000000002 /* Taleqube/DesignSystem/TQTranslationReveal.swift */,
 				AA0000000000000000000006 /* Taleqube/Features/ConnectionsView.swift */,
 				AA0000000000000000000005 /* Taleqube/Features/WorkSheet.swift */,
 				BD2026103100000000000002 /* Taleqube/Features/BookDetailSections.swift */,
@@ -293,6 +299,8 @@
 				BB0000000000000000000009 /* Taleqube/Features/MatchPickerView.swift in Sources */,
 				BB0000000000000000000008 /* Taleqube/Core/Artwork.swift in Sources */,
 				BB0000000000000000000007 /* Taleqube/Core/MediaLanguage.swift in Sources */,
+				FB2026120300000000000001 /* Taleqube/Core/TranslationEngine.swift in Sources */,
+				FB2026120300000000000002 /* Taleqube/DesignSystem/TQTranslationReveal.swift in Sources */,
 				BB0000000000000000000006 /* Taleqube/Features/ConnectionsView.swift in Sources */,
 				BB0000000000000000000005 /* Taleqube/Features/WorkSheet.swift in Sources */,
 				BD2026103100000000000001 /* Taleqube/Features/BookDetailSections.swift in Sources */,
@@ -353,12 +361,12 @@
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Taleqube/Resources/Taleqube-Mac.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 11;
+				CURRENT_PROJECT_VERSION = 12;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Taleqube/Resources/Info.plist;
-				MARKETING_VERSION = 1.1.0;
+				MARKETING_VERSION = 1.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.anishelf.personal;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -381,12 +389,12 @@
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Taleqube/Resources/Taleqube-Mac.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 11;
+				CURRENT_PROJECT_VERSION = 12;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Taleqube/Resources/Info.plist;
-				MARKETING_VERSION = 1.1.0;
+				MARKETING_VERSION = 1.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.anishelf.personal;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

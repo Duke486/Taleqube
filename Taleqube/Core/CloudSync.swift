@@ -17,7 +17,7 @@ enum CloudKeyStore {
     }
 }
 
-struct CloudQueueCategory:Identifiable {
+struct CloudQueueCategory:Identifiable, Sendable {
     let id:String
     var count:Int
     var bytes:Int
@@ -408,7 +408,7 @@ struct CloudQueueCategory:Identifiable {
         throw S3Failure.message("没有找到此加密资料库，请检查 S3 设置和恢复码")
     }
     private nonisolated static func scan(_ transport:S3Transport,encrypted:CloudEncryptedTransport?,storage:CloudStorage,config:S3Configuration,
-                                         progress:@MainActor (Int,Int,Int) -> Void) async throws {
+                                         progress:@MainActor @Sendable (Int,Int,Int) -> Void) async throws {
         var token:String?, visited = Set<String>(), missing = Set<String>()
         let listingPrefix = encrypted.map { $0.prefix + "commits/" } ?? prefix
         repeat {
@@ -567,8 +567,8 @@ struct CloudQueueCategory:Identifiable {
     }
 
     private nonisolated static func upload(_ local:Backup,transport:S3Transport,encrypted:CloudEncryptedTransport?,storage:CloudStorage,destination:String,
-                                           breakdown:@MainActor ([CloudQueueCategory]) -> Void,
-                                           progress:@MainActor (Int,Int,Int) -> Void) async throws -> Report {
+                                           breakdown:@MainActor @Sendable ([CloudQueueCategory]) -> Void,
+                                           progress:@MainActor @Sendable (Int,Int,Int) -> Void) async throws -> Report {
         let db = storage.db
         let previous = try db.state("cloud.destination")
         let equivalent = previous.map { transport.config.matchesDestination($0,namespace:encrypted?.prefix ?? "") } ?? false

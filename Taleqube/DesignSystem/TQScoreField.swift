@@ -49,11 +49,19 @@ struct TQScoreField: View {
                 Slider(value: Binding(get: { min(100, max(0, number)) },
                                       set: { text = $0 == 0 ? "" : String(Int($0)) }), in: 0...100, step: 1)
                     .accessibilityLabel(label)
-                HStack {
+                HStack(spacing: 6) {
                     ForEach([60, 70, 80, 90, 100], id: \.self) { score in
-                        Button(String(score)) { focused = false; text = String(score) }.frame(minHeight: 44)
+                        Button {
+                            focused = false; text = String(score)
+                        } label: {
+                            Text(String(score))
+                                .font(.subheadline.weight(.medium)).monospacedDigit()
+                                .frame(maxWidth: .infinity, minHeight: 38)
+                                .background(Color(.secondarySystemFill), in: Capsule())
+                                .frame(minHeight: 44).contentShape(.rect)
+                        }
                     }
-                }.buttonStyle(.glass)
+                }.buttonStyle(.plain)
                 HStack {
                     Button("清除评分") { text = ""; editing = false }
                     Spacer()
@@ -62,9 +70,15 @@ struct TQScoreField: View {
                 if invalid { Text("请输入大于 0、不超过 100 的评分。").font(.footnote).foregroundStyle(.red) }
             }
             .padding().frame(minWidth: 280)
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") { focused = false }
+                }
+            }
             .presentationDetents([.height(280), .large])
             .presentationCompactAdaptation(sizeClass == .compact ? .sheet : .popover)
-            .onAppear { focused = true }
+            .onAppear { if sizeClass != .compact { focused = true } }
         }
     }
 }

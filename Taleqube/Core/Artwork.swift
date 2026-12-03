@@ -32,7 +32,7 @@ extension CatalogAPI {
     }
     static func tmdbWork(_ x:[String:Any], kind:WorkKind) -> Work? {
         guard let id = x["id"] as? Int else { return nil }
-        return Work(source:.tmdb,remoteID:String(id),kind:kind,title:x["title"] as? String ?? x["name"] as? String ?? "",original:x["original_title"] as? String ?? x["original_name"] as? String ?? "",overview:x["overview"] as? String ?? "",image:(x["poster_path"] as? String).map { "https://image.tmdb.org/t/p/w500\($0)" } ?? "",year:String((x["release_date"] as? String ?? x["first_air_date"] as? String ?? "").prefix(4)),rating:x["vote_average"] as? Double,url:"https://www.themoviedb.org/\(kind.rawValue)/\(id)",tmdbID:id)
+        return Work(source:.tmdb,remoteID:String(id),kind:kind,title:x["title"] as? String ?? x["name"] as? String ?? "",original:x["original_title"] as? String ?? x["original_name"] as? String ?? "",overview:x["overview"] as? String ?? "",image:(x["poster_path"] as? String).map { "https://image.tmdb.org/t/p/w500\($0)" } ?? "",year:String((x["release_date"] as? String ?? x["first_air_date"] as? String ?? "").prefix(4)),rating:x["vote_average"] as? Double,url:"https://www.themoviedb.org/\(kind.rawValue)/\(id)",tmdbID:id,backdrop:(x["backdrop_path"] as? String).map { "https://image.tmdb.org/t/p/w1280\($0)" })
     }
     func tmdbDetails(id:Int,kind:WorkKind) async throws -> Work {
         guard kind != .manga, id > 0 else { throw APIError.message("无效的 TMDB 作品编号") }

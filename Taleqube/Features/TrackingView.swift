@@ -57,9 +57,19 @@ private extension EnvironmentValues {
     var wideNavigation = false
     var selectedDestination: ShelfDestination = .home
     var refreshingPages = Set<ShelfDestination>()
+    @ObservationIgnored private var activeSheetToken: UInt64 = 0
+    @ObservationIgnored private var sheetActive = false
+    @ObservationIgnored private var dismissingSheet = false
+    @ObservationIgnored private var dismissingToken: UInt64 = 0
+    @ObservationIgnored private weak var dismissingPresenter: UIViewController?
+    @ObservationIgnored private var suppressOpenUntil: CFTimeInterval = 0
+    @ObservationIgnored private var pendingPresentationTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingPresentation: (() -> Void)?
     var openUtility: ((WorkspaceUtilitySheet) -> Void)?
     var openDiscover: (() -> Void)?
     var refreshHandler: ((ShelfDestination) async -> Void)?
+
+    var currentSheetToken: UInt64 { activeSheetToken }
 
     func sync(wide: Bool, sidebarHidden: Bool) {
         let nextVisible = wide && !sidebarHidden
@@ -67,6 +77,115 @@ private extension EnvironmentValues {
         if wideNavigation != wide { wideNavigation = wide }
         if sidebarVisible != nextVisible { sidebarVisible = nextVisible }
         if layoutTier != nextTier { layoutTier = nextTier }
+    }
+
+    func beginSheetPresentation() -> Bool {
+        let now = CACurrentMediaTime()
+        guard now >= suppressOpenUntil, (!sheetActive || dismissingSheet) else { return false }
+        pendingPresentationTask?.cancel()
+        pendingPresentationTask = nil
+        pendingPresentation = nil
+        activeSheetToken &+= 1
+        sheetActive = true
+        dismissingSheet = false
+        dismissingToken = 0
+        dismissingPresenter = nil
+        suppressOpenUntil = now + 0.25
+        return true
+    }
+
+    func beginSheetDismissal(token: UInt64? = nil, presenter: UIViewController? = nil) {
+        let targetToken = token ?? activeSheetToken
+        guard targetToken == activeSheetToken else { return }
+        if let presenter { dismissingPresenter = presenter }
+        guard !dismissingSheet || dismissingToken != targetToken else { return }
+        dismissingSheet = true
+        dismissingToken = targetToken
+        // Brief wall-clock guard (200ms) stops an accidental double-tap on the dimming backdrop
+        // from falling through to the poster grid without freezing scrolling or waiting on
+        // UIKit's ~1-2s invisible zoom spring tail.
+        suppressOpenUntil = max(suppressOpenUntil, CACurrentMediaTime() + 0.20)
+    }
+
+    func cancelSheetDismissal(token: UInt64) {
+        guard dismissingSheet, token == dismissingToken else { return }
+        dismissingSheet = false
+        dismissingToken = 0
+        dismissingPresenter = nil
+        suppressOpenUntil = 0
+    }
+
+    func finishSheetDismissal(token: UInt64? = nil, hasActiveSheet: Bool = false) {
+        if let token, token != activeSheetToken { return }
+        if hasActiveSheet && pendingPresentation == nil { return }
+        sheetActive = false
+        dismissingSheet = false
+        dismissingToken = 0
+        dismissingPresenter = nil
+        runPendingPresentationIfNeeded()
+    }
+
+    func requestSheetOpen(hasActiveSheet: Bool, clearActive: @escaping () -> Void, present: @escaping () -> Void) {
+        guard CACurrentMediaTime() >= suppressOpenUntil else { return }
+        if !hasActiveSheet {
+            guard beginSheetPresentation() else { return }
+            present()
+            return
+        }
+        guard dismissingSheet else { return }
+        // Previous sheet already visually closed and is only lingering in UIKit's zoom spring tail.
+        // Clear its binding so SwiftUI short-circuits the tail and opens the newly tapped target immediately.
+        pendingPresentation = present
+        pendingPresentationTask?.cancel()
+        if let presenter = dismissingPresenter ?? Self.activeSheetPresenter(),
+           presenter.presentedViewController != nil {
+            presenter.dismiss(animated: false)
+        }
+        clearActive()
+        pendingPresentationTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(30))
+            guard !Task.isCancelled, let self else { return }
+            self.sheetActive = false
+            self.dismissingSheet = false
+            self.dismissingToken = 0
+            self.dismissingPresenter = nil
+            self.runPendingPresentationIfNeeded()
+        }
+    }
+
+    private static func activeSheetPresenter() -> UIViewController? {
+        let root = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)?
+            .rootViewController
+        var current = root
+        while let next = current?.presentedViewController {
+            if next.presentedViewController == nil { return current }
+            current = next
+        }
+        return nil
+    }
+
+    private func runPendingPresentationIfNeeded() {
+        guard let next = pendingPresentation else { return }
+        pendingPresentation = nil
+        pendingPresentationTask?.cancel()
+        pendingPresentationTask = nil
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.suppressOpenUntil = 0
+            guard self.beginSheetPresentation() else { return }
+            next()
+        }
+    }
+
+    func syncSheetPresence(_ isPresented: Bool) {
+        if isPresented {
+            sheetActive = true
+        } else {
+            finishSheetDismissal(hasActiveSheet: false)
+        }
     }
 }
 // A tab group's children are peers, not a drill-down navigation stack.
@@ -91,7 +210,7 @@ private final class ShelfImmediateTransition: NSObject, UIViewControllerAnimated
 private final class ShelfTabNavigationController: UINavigationController, UINavigationControllerDelegate {
     override func viewDidLoad() {
         super.viewDidLoad()
-        navigationBar.prefersLargeTitles = true
+        navigationBar.prefersLargeTitles = false
         delegate = self
     }
     func navigationController(_ navigationController: UINavigationController, animationControllerFor operation: UINavigationController.Operation, from fromVC: UIViewController, to toVC: UIViewController) -> (any UIViewControllerAnimatedTransitioning)? {
@@ -314,10 +433,9 @@ private struct ShelfPageContainer: View {
     private var expired: [Catalog] { AccountHealth.shared.expiredPlatforms }
 
     var body: some View {
-        let phoneHome = item == .home && UIDevice.current.userInterfaceIdiom == .phone
         Group {
             switch item {
-            case .home: HomeTabView(phoneHome:phoneHome)
+            case .home: HomeTabView()
             case .library: LibraryTabView()
             case .discover: CatalogBrowserView().navigationTitle(item.title)
             case .anilist: PlatformShelfView(source:.anilist).navigationTitle(item.title)
@@ -325,7 +443,7 @@ private struct ShelfPageContainer: View {
             }
         }
         .background(Color(.systemBackground))
-        .navigationBarTitleDisplayMode(item == .home ? .inline : .large)
+        .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(chrome.wideNavigation)
         .scrollEdgeEffectHidden(item == .home,for:.top)
         .toolbar {
@@ -419,18 +537,35 @@ struct TrackingView: View {
             }
         })
     }
+    private func clearActiveSheet() {
+        utilitySheet = nil
+        tracker.selected = nil
+    }
     private var transitionContext: WorkTransitionContext {
         WorkTransitionContext(namespace:workZoom,open:{ work,source in
-            workSource = source; tracker.selected = work
+            chrome.requestSheetOpen(
+                hasActiveSheet: tracker.selected != nil || utilitySheet != nil,
+                clearActive: clearActiveSheet
+            ) {
+                workSource = source; tracker.selected = work
+            }
         })
     }
     private func presentPendingArchive() {
         guard tracker.pendingArchiveURL != nil, tracker.selected == nil else { return }
+        if utilitySheet == nil { _ = chrome.beginSheetPresentation() }
         utilitySheet = .settings
     }
     private func configureChrome() {
         chrome.selectedDestination = destination
-        chrome.openUtility = { sheet in utilitySheet = sheet }
+        chrome.openUtility = { sheet in
+            chrome.requestSheetOpen(
+                hasActiveSheet: tracker.selected != nil || utilitySheet != nil,
+                clearActive: clearActiveSheet
+            ) {
+                utilitySheet = sheet
+            }
+        }
         chrome.openDiscover = { destination = .discover }
         chrome.refreshHandler = { item in await refreshPage(item) }
         #if targetEnvironment(macCatalyst)
@@ -480,24 +615,49 @@ struct TrackingView: View {
         #if !targetEnvironment(macCatalyst)
         .ignoresSafeArea(.container)
         #endif
-        .onReceive(NotificationCenter.default.publisher(for: .tqOpenSettings)) { _ in utilitySheet = .settings }
+        .onReceive(NotificationCenter.default.publisher(for: .tqOpenSettings)) { _ in
+            chrome.requestSheetOpen(
+                hasActiveSheet: tracker.selected != nil || utilitySheet != nil,
+                clearActive: clearActiveSheet
+            ) {
+                utilitySheet = .settings
+            }
+        }
         .onAppear { configureChrome(); normalizeCompactDestination(); presentPendingArchive() }
         .onChange(of:destination) { _,value in chrome.selectedDestination = value }
         .onChange(of:tracker.pendingArchiveURL) { _,_ in presentPendingArchive() }
         .onChange(of:tracker.selected) { _,_ in presentPendingArchive() }
+        .onChange(of:sheetDestination != nil) { _,isPresented in chrome.syncSheetPresence(isPresented) }
         .onChange(of:size) { _,_ in normalizeCompactDestination() }
         .environment(chrome)
         .environment(\.workTransition,transitionContext)
-        .sheet(item:presentedSheet) { sheet in
+        .sheet(item:presentedSheet,onDismiss:{ chrome.finishSheetDismissal(hasActiveSheet:sheetDestination != nil) }) { sheet in
+            let token = chrome.currentSheetToken
             Group {
                 switch sheet {
                 case .deliveries:
-                    NavigationStack { DeliveryView().toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { utilitySheet = nil } } } }
+                    NavigationStack { DeliveryView().toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { chrome.beginSheetDismissal(token:token); utilitySheet = nil } } } }
+                        .background(SheetDismissGuard(
+                            onWillDismiss:{ presenter in chrome.beginSheetDismissal(token:token,presenter:presenter) },
+                            onCancelDismiss:{ chrome.cancelSheetDismissal(token:token) },
+                            onDidDismiss:{ chrome.finishSheetDismissal(token:token) }
+                        ))
                         .presentationDetents([.large]).presentationSizing(.form)
                         .navigationTransition(.zoom(sourceID:"deliveries",in:workZoom))
-                case .settings: ConnectionsView().presentationSizing(.form).presentationDetents([.large])
+                case .settings:
+                    ConnectionsView()
+                        .background(SheetDismissGuard(
+                            onWillDismiss:{ presenter in chrome.beginSheetDismissal(token:token,presenter:presenter) },
+                            onCancelDismiss:{ chrome.cancelSheetDismissal(token:token) },
+                            onDidDismiss:{ chrome.finishSheetDismissal(token:token) }
+                        ))
+                        .presentationSizing(.form).presentationDetents([.large])
                         .navigationTransition(.zoom(sourceID:"settings",in:workZoom))
-                case .work(let work): WorkSheet(work:work,fromRecent:workSource.hasPrefix("recent:"))
+                case .work(let work):
+                    WorkSheet(work:work,fromRecent:workSource.hasPrefix("recent:"),
+                              onWillDismiss:{ presenter in chrome.beginSheetDismissal(token:token,presenter:presenter) },
+                              onCancelDismiss:{ chrome.cancelSheetDismissal(token:token) },
+                              onDidDismiss:{ chrome.finishSheetDismissal(token:token) })
                         .frame(idealWidth:700,idealHeight:1100)
                         .presentationSizing(.fitted)
                         .presentationDetents([.large])
@@ -542,15 +702,24 @@ struct TrackingView: View {
     }
 }
 private struct HomeTabView: View {
-    let phoneHome: Bool
     @Environment(TrackingStore.self) private var tracker
     @Environment(WorkspaceChromeState.self) private var chrome
     @Environment(\.workTransition) private var workTransition
     @Environment(\.tqLayoutTier) private var tier
-    @ScaledMetric(relativeTo:.title2) private var featureHeight: CGFloat = UIDevice.current.userInterfaceIdiom == .phone ? 404 : 420
+    @ScaledMetric(relativeTo:.body) private var compactHeroScaleBase: CGFloat = 100
     @State private var featuredPage = 0
     @State private var homeWidth: CGFloat = 1024
+    @State private var homeHeight: CGFloat = 0
     @State private var homeResult: (key:HomeRowsKey,rows:HomeLibraryRows)?
+
+    private var heroHeight: CGFloat {
+        if tier == .compact {
+            let base = homeHeight > 0 ? min(348,max(292,homeHeight * 0.42)) : 336
+            let typeScale = min(1.18,max(1.0,compactHeroScaleBase / 100))
+            return base * typeScale
+        }
+        return min(540,max(400,homeWidth * 0.40))
+    }
 
     private struct HomeLibraryRows {
         var movies:[Work] = []
@@ -565,7 +734,7 @@ private struct HomeTabView: View {
         let day:Double
     }
     private var homeRowsKey: HomeRowsKey {
-        HomeRowsKey(revision:tracker.backup.recordsRevision,day:Calendar.current.startOfDay(for:Date()).timeIntervalSince1970)
+        HomeRowsKey(revision:tracker.recordsRevision,day:Calendar.current.startOfDay(for:Date()).timeIntervalSince1970)
     }
     private var pendingHomeRowsKey: HomeRowsKey? {
         guard chrome.selectedDestination == .home else { return nil }
@@ -575,6 +744,16 @@ private struct HomeTabView: View {
 
     var body: some View {
         ScrollView { home }
+            .onGeometryChange(for:CGSize.self,of:{ $0.size }) { size in
+                let widthChanged = size.width > 0 && abs(homeWidth - size.width) > 0.5
+                let heightChanged = size.height > 0 && (homeHeight == 0 || widthChanged || abs(homeHeight - size.height) > 120)
+                guard widthChanged || heightChanged else { return }
+                var transaction = Transaction(); transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    if widthChanged { homeWidth = size.width }
+                    if heightChanged { homeHeight = size.height }
+                }
+            }
             .ignoresSafeArea(.container,edges:.top)
             .navigationTitle(ShelfDestination.home.title)
             .task(id:pendingHomeRowsKey) {
@@ -608,7 +787,7 @@ private struct HomeTabView: View {
     }
 
     private var home: some View {
-        VStack(alignment:.leading,spacing:UIDevice.current.userInterfaceIdiom == .phone ? 16 : 36) {
+        VStack(alignment:.leading,spacing:tier == .compact ? 20 : 36) {
             let featured = Array(MediaLanguage.merge(tracker.recent.map(\.0),tracker.homeRecommendations).prefix(5))
             if !featured.isEmpty {
                 ZStack(alignment:.bottomTrailing) {
@@ -621,7 +800,7 @@ private struct HomeTabView: View {
                             .modifier(WorkTransitionSource(id:"featured:\(work.id)",namespace:workTransition?.namespace))
                             .tag(index)
                         }
-                    }.tabViewStyle(.page(indexDisplayMode:.never)).frame(height:chrome.wideNavigation ? min(560,max(420,homeWidth * 0.42)) : featureHeight)
+                    }.tabViewStyle(.page(indexDisplayMode:.never)).frame(height:heroHeight)
 
                     if featured.count > 1 {
                         HStack(spacing:6) {
@@ -639,20 +818,20 @@ private struct HomeTabView: View {
                             }
                         }
                         .padding(.horizontal,8).padding(.vertical,2)
-                        .tqGlass(.media,interactive:true,tint:.black.opacity(0.24))
+                        .background(.black.opacity(0.42),in:Capsule())
+                        .overlay { Capsule().strokeBorder(.white.opacity(0.20),lineWidth:0.5) }
                         .padding(.trailing,tier.inset).padding(.bottom,20)
                     }
                 }
-                .onGeometryChange(for:CGFloat.self,of:{ $0.size.width }) { homeWidth = $0 }
                 .onChange(of:featured.map(\.id)) { _, _ in featuredPage = 0 }
             } else {
                 ContentUnavailableView {
                     Label("发现电影与剧集", systemImage: "sparkles.tv")
                 } description: { Text("搜索各平台作品，加入你的资料库。") } actions: {
                     Button("发现作品") { chrome.openDiscover?() }.buttonStyle(.glassProminent)
-                }.frame(height:420)
+                }.frame(height:tier == .compact ? 336 : 420)
             }
-            VStack(alignment:.leading,spacing:chrome.wideNavigation ? 40 : 32) {
+            VStack(alignment:.leading,spacing:tier == .compact ? 32 : 40) {
                 if !tracker.recent.isEmpty { homeRow("最近观看",works:tracker.recent.map(\.0),recent:true) }
                 let homeRows = homeResult?.rows ?? HomeLibraryRows()
                 homeRow("最近添加的影视",works:homeRows.movies,personal:true)
@@ -677,15 +856,30 @@ private struct HomeTabView: View {
         }
     }
 }
+private enum LibraryMediaTab: String, CaseIterable, Hashable {
+    case screen = "影视"
+    case book = "书籍"
+}
+private enum LibraryStatusFilter: String, CaseIterable, Hashable {
+    case all = "全部"
+    case rated = "已评分"
+    case watching = "进行中"
+    case planned = "计划中"
+    case completed = "已完成"
+    case paused = "已暂停"
+    case dropped = "已放弃"
+    case repeating = "重温中"
+}
 private struct LibraryTabView: View {
     @Environment(TrackingStore.self) private var tracker
     @Environment(WorkspaceChromeState.self) private var chrome
     @Environment(\.tqLayoutTier) private var tier
-    @State private var libraryMedia = "影视"
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var libraryMedia: LibraryMediaTab = .screen
     @State private var selecting = false
     @State private var selectedIDs: Set<String> = []
     @State private var deletingIDs: Set<String> = []
-    @State private var libraryFilter = "全部"
+    @State private var libraryFilter: LibraryStatusFilter = .all
     @State private var matchingFilter = ""
     @State private var libraryQuery = ""
     @State private var librarySort: LibrarySort = .added
@@ -695,9 +889,9 @@ private struct LibraryTabView: View {
 
     private struct LibraryQuery: Equatable {
         let revision:[UUID]
-        let media:String
+        let media:LibraryMediaTab
         let book:BookFilter
-        let status:String
+        let status:LibraryStatusFilter
         let matching:String
         let search:String
         let sort:LibrarySort
@@ -716,18 +910,15 @@ private struct LibraryTabView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment:.leading,spacing:14) {
-                if tier == .regular {
-                    TQInlineSearchField(query:$libraryQuery,prompt:"搜索资料库",focus:$searchFocused)
-                        .tqPageInset()
-                }
-                libraryFilters
-                library.tqPageInset(.horizontal).padding(.bottom,TQ.Spacing.xl)
-            }
-            .padding(.top,TQ.Spacing.xs)
+            library.tqPageInset(.horizontal).padding(.bottom,TQ.Spacing.xl)
+                .padding(.top,TQ.Spacing.xs)
         }
         .scrollDismissesKeyboard(.interactively)
-        .scrollEdgeEffectStyle(.soft,for:.top)
+        .shelfTopBar {
+            libraryFilters
+                .padding(.top,TQ.Spacing.xs)
+                .padding(.bottom,TQ.Spacing.s)
+        }
         .modifier(TQPageSearch(query:$libraryQuery,prompt:"搜索资料库",focus:$searchFocused))
         .safeAreaInset(edge:.bottom,spacing:0) {
             if selecting { libraryBatchBar.padding(.vertical,8) }
@@ -746,14 +937,6 @@ private struct LibraryTabView: View {
         .navigationTitle(selecting ? "已选择 \(selectedIDs.count) 部" : ShelfDestination.library.title)
         .navigationSubtitle("\(records.count) 部作品")
         .toolbar {
-            if !chrome.wideNavigation && UIDevice.current.userInterfaceIdiom != .phone {
-                ToolbarItem(placement:.primaryAction) {
-                    Menu {
-                        NavigationLink("AniList 片单") { phonePlatform(.anilist) }
-                        NavigationLink("Trakt 片单") { phonePlatform(.trakt) }
-                    } label: { Label("平台片单",systemImage:"arrow.down.square") }
-                }
-            }
             if selecting {
                 ToolbarItem(placement:.topBarLeading) {
                     Button(selectedIDs.isSuperset(of:Set(records.map(\.id))) ? "取消全选" : "全选") {
@@ -770,12 +953,13 @@ private struct LibraryTabView: View {
         .onChange(of:chrome.selectedDestination) { _,value in
             if value != .library { selecting = false; selectedIDs = [] }
         }
-        .task(id:"\(libraryMedia):\(bookFilter.rawValue)") {
-            if libraryMedia == "书籍" && bookFilter != .all { await tracker.resolveLibraryBookFormats() }
+        .onChange(of:libraryMedia) { _,_ in selectedIDs = []; selecting = false; matchingFilter = "" }
+        .task(id:"\(libraryMedia.rawValue):\(bookFilter.rawValue)") {
+            if libraryMedia == .book && bookFilter != .all { await tracker.resolveLibraryBookFormats() }
         }
         .task(id:pendingLibraryRequest) {
             guard let request = pendingLibraryRequest else { return }
-            let works = await tracker.filteredWorks(media:request.media,bookFilter:request.book,status:request.status,matching:request.matching,query:request.search,sort:request.sort)
+            let works = await tracker.filteredWorks(media:request.media.rawValue,bookFilter:request.book,status:request.status.rawValue,matching:request.matching,query:request.search,sort:request.sort)
             guard !Task.isCancelled, request == libraryRequest else { return }
             libraryResult = (request,works)
             selectedIDs.formIntersection(Set(works.map(\.id)))
@@ -785,7 +969,7 @@ private struct LibraryTabView: View {
 
     private var library: some View {
         VStack(alignment:.leading,spacing:18) {
-            if !chrome.wideNavigation && UIDevice.current.userInterfaceIdiom == .phone {
+            if !chrome.wideNavigation {
                 HStack(spacing:12) {
                     phonePlatformLink(.anilist)
                     phonePlatformLink(.trakt)
@@ -793,21 +977,21 @@ private struct LibraryTabView: View {
             }
             if !matchingFilter.isEmpty {
                 Text(matchingFilter == "missingEpisodes" ? "缺少集对应 · 部分对应视为已对应" : matchingFilter == "any"
-                     ? (libraryMedia == "书籍" ? "任一平台未匹配 · 无条目视为已匹配" : "任一平台未匹配 · TMDB、Trakt 无条目仍视为未关联")
+                     ? (libraryMedia == .book ? "任一平台未匹配 · 无条目视为已匹配" : "任一平台未匹配 · TMDB、Trakt 无条目仍视为未关联")
                      : "未关联到 " + (Catalog(rawValue:matchingFilter)?.title ?? "") + (["tmdb","trakt"].contains(matchingFilter) ? " · 无条目仍视为未关联" : " · 无条目视为已匹配"))
                     .font(.caption).foregroundStyle(.secondary)
             }
             if records.isEmpty && !libraryResultsCurrent {
                 ProgressView().frame(maxWidth:.infinity,minHeight:80)
             } else if records.isEmpty {
-                if !matchingFilter.isEmpty || !libraryQuery.isEmpty || libraryFilter != "全部" || (libraryMedia == "书籍" && bookFilter != .all) {
+                if !matchingFilter.isEmpty || !libraryQuery.isEmpty || libraryFilter != .all || (libraryMedia == .book && bookFilter != .all) {
                     ContentUnavailableView {
                         Label("没有匹配的作品",systemImage:"magnifyingglass")
                     } description: { Text("调整搜索词或筛选条件。") } actions: {
-                        Button("清除搜索与筛选") { libraryQuery = ""; libraryFilter = "全部"; bookFilter = .all; matchingFilter = "" }
+                        Button("清除搜索与筛选") { libraryQuery = ""; libraryFilter = .all; bookFilter = .all; matchingFilter = "" }
                     }
                 } else {
-                    ContentUnavailableView("暂无\(libraryMedia)作品",systemImage:"books.vertical",description:Text("在发现页添加作品，或从平台片单导入。"))
+                    ContentUnavailableView("暂无\(libraryMedia.rawValue)作品",systemImage:"books.vertical",description:Text("在发现页添加作品，或从平台片单导入。"))
                 }
             }
             WorkShelf(works:records,personal:true,selecting:selecting,selectedIDs:selectedIDs,
@@ -820,22 +1004,46 @@ private struct LibraryTabView: View {
 
     private var libraryFilters: some View {
         VStack(alignment:.leading,spacing:6) {
-            ShelfTabs(values:["影视","书籍"],selection:$libraryMedia,title:{ $0 })
-                .frame(maxWidth:tier == .compact ? .infinity : 280,alignment:.leading)
-                .onChange(of:libraryMedia) { _,_ in selectedIDs = []; selecting = false; matchingFilter = "" }
+            if tier == .regular {
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment:.leading,spacing:10) {
+                        TQInlineSearchField(query:$libraryQuery,prompt:"搜索资料库",focus:$searchFocused)
+                        ShelfTabs(values:LibraryMediaTab.allCases,selection:$libraryMedia,title:\.rawValue)
+                            .frame(maxWidth:.infinity,alignment:.leading)
+                    }
+                } else {
+                    ViewThatFits(in:.horizontal) {
+                        HStack(spacing:12) {
+                            ShelfTabs(values:LibraryMediaTab.allCases,selection:$libraryMedia,title:\.rawValue)
+                                .frame(minWidth:160,idealWidth:200,maxWidth:240,alignment:.leading)
+                            Spacer(minLength:0)
+                            TQInlineSearchField(query:$libraryQuery,prompt:"搜索资料库",focus:$searchFocused)
+                                .frame(minWidth:200,idealWidth:260,maxWidth:300)
+                        }
+                        VStack(alignment:.leading,spacing:10) {
+                            TQInlineSearchField(query:$libraryQuery,prompt:"搜索资料库",focus:$searchFocused)
+                            ShelfTabs(values:LibraryMediaTab.allCases,selection:$libraryMedia,title:\.rawValue)
+                                .frame(maxWidth:.infinity,alignment:.leading)
+                        }
+                    }
+                }
+            } else {
+                ShelfTabs(values:LibraryMediaTab.allCases,selection:$libraryMedia,title:\.rawValue)
+                    .frame(maxWidth:tier == .compact ? .infinity : 280,alignment:.leading)
+            }
             TQFilterBar {
-                if libraryMedia == "书籍" {
+                if libraryMedia == .book {
                     TQFilterChip(title:"类型",value:bookFilter.rawValue,isActive:bookFilter != .all) {
                         Picker("类型",selection:$bookFilter) { ForEach(BookFilter.allCases) { Text($0.rawValue).tag($0) } }
                     }
                 }
-                TQFilterChip(title:"状态",value:libraryFilter,isActive:libraryFilter != "全部") {
-                    ForEach(["全部","已评分","进行中","计划中","已完成","已暂停","已放弃","重温中"], id: \.self) { value in
+                TQFilterChip(title:"状态",value:libraryFilter.rawValue,isActive:libraryFilter != .all) {
+                    ForEach(LibraryStatusFilter.allCases, id: \.self) { value in
                         Button {
                             libraryFilter = value
                         } label: {
-                            if libraryFilter == value { Label(value, systemImage: "checkmark") }
-                            else { Text(value) }
+                            if libraryFilter == value { Label(value.rawValue, systemImage: "checkmark") }
+                            else { Text(value.rawValue) }
                         }
                     }
                 }
@@ -843,8 +1051,8 @@ private struct LibraryTabView: View {
                     Picker("匹配检视",selection:$matchingFilter) {
                         Text("全部作品").tag("")
                         Text("任一平台未匹配").tag("any")
-                        if libraryMedia != "书籍" { Text("缺少集对应").tag("missingEpisodes") }
-                        ForEach(Catalog.allCases.filter { libraryMedia != "书籍" || ![Catalog.tmdb,.trakt].contains($0) }) { platform in
+                        if libraryMedia != .book { Text("缺少集对应").tag("missingEpisodes") }
+                        ForEach(Catalog.allCases.filter { libraryMedia != .book || ![Catalog.tmdb,.trakt].contains($0) }) { platform in
                             Label { Text("未关联到 " + platform.title) } icon: { TQPlatformMark(platform:platform) }.tag(platform.rawValue)
                         }
                     }
@@ -852,8 +1060,8 @@ private struct LibraryTabView: View {
                 TQFilterChip(title:"排序",value:String(librarySort.rawValue.split(separator:"·").first ?? Substring(librarySort.rawValue)),isActive:false,alwaysShowsValue:true) {
                     Picker("排序",selection:$librarySort) { ForEach(LibrarySort.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.menu)
                 }
-                if libraryFilter != "全部" || (libraryMedia == "书籍" && bookFilter != .all) || !matchingFilter.isEmpty || !libraryQuery.isEmpty {
-                    Button("重置") { libraryQuery = ""; libraryFilter = "全部"; bookFilter = .all; matchingFilter = "" }
+                if libraryFilter != .all || (libraryMedia == .book && bookFilter != .all) || !matchingFilter.isEmpty || !libraryQuery.isEmpty {
+                    Button("重置") { libraryQuery = ""; libraryFilter = .all; bookFilter = .all; matchingFilter = "" }
                         .font(.subheadline).frame(minHeight:44)
                 }
             }
@@ -922,7 +1130,7 @@ private struct HomeFeature: View {
                 .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.bottom)
                 .contentShape(.rect)
         }.buttonStyle(.plain)
-            .task(id:work.id) { if backdrop.isEmpty, let artwork = try? await CatalogAPI.shared.artwork(work), !Task.isCancelled { resolvedBackdrop = artwork.images.first?.url }; await tracker.localize(work) }
+            .task(id:work.id) { if backdrop.isEmpty, let artwork = try? await CatalogAPI.shared.artwork(work), !Task.isCancelled { resolvedBackdrop = artwork.images.first?.url }; await tracker.localize(work,includeAITitle:false) }
     }
 }
 

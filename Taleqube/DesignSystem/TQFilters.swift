@@ -13,7 +13,10 @@ struct TQFilterBar<Content: View>: View {
                     HStack(spacing: 8, content: content)
                 }
                 .background(FilterScrollAxisLock().allowsHitTesting(false))
-            }.horizontalShelfScrolling()
+            }
+            .frame(height: 44)
+            .scrollBounceBehavior(.basedOnSize, axes: .vertical)
+            .scrollIndicators(.hidden)
         }
     }
 }

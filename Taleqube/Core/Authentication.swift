@@ -10,18 +10,24 @@ import AppKit
 
 enum TokenVault {
     private static let service = "app.anishelf.oauth"
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var cachedToken: String??
     static func read() -> String? { try? readChecked() }
     static func readChecked() throws -> String? {
+        lock.lock(); defer { lock.unlock() }
+        if let cachedToken { return cachedToken }
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service, kSecAttrAccount as String: "anilist",
             kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
+        if status == errSecItemNotFound { cachedToken = .some(nil); return nil }
         guard status == errSecSuccess, let data = result as? Data, let value = String(data:data,encoding:.utf8) else { throw APIError.message("无法读取登录信息：\(status)") }
+        cachedToken = .some(value)
         return value
     }
     static func write(_ token: String) throws {
+        lock.lock(); defer { lock.unlock() }
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service, kSecAttrAccount as String: "anilist"]
         let attributes: [String: Any] = [kSecValueData as String: Data(token.utf8),
@@ -31,17 +37,20 @@ enum TokenVault {
             let inserted = SecItemAdd(query.merging(attributes, uniquingKeysWith: { _, new in new }) as CFDictionary, nil)
             guard inserted == errSecSuccess else { throw APIError.message("无法将登录信息存入钥匙串：\(inserted)") }
         } else if status != errSecSuccess { throw APIError.message("钥匙串更新失败：\(status)") }
+        cachedToken = .some(token)
     }
     static func delete() throws {
+        lock.lock(); defer { lock.unlock() }
         let status = SecItemDelete([kSecClass as String: kSecClassGenericPassword,
                       kSecAttrService as String: service, kSecAttrAccount as String: "anilist"] as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw APIError.message("无法删除登录信息：\(status)") }
+        cachedToken = .some(nil)
     }
 }
 
 @MainActor @Observable
 final class Authentication: NSObject {
-    private(set) var token = TokenVault.read()
+    private(set) var token: String?
     private(set) var isAuthenticating = false
     @ObservationIgnored private var session: ASWebAuthenticationSession?
     @ObservationIgnored private var presentationContext: AuthenticationPresentationContext?

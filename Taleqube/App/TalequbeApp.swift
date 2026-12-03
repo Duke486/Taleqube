@@ -79,6 +79,8 @@ struct TalequbeApp: App {
                 Button("首页") { destination = .home }.keyboardShortcut("1")
                 Button("发现") { destination = .discover }.keyboardShortcut("2")
                 Button("我的资料库") { destination = .library }.keyboardShortcut("3")
+                Button("AniList") { destination = .anilist }.keyboardShortcut("4")
+                Button("Trakt") { destination = .trakt }.keyboardShortcut("5")
                 Divider()
                 Button("设置…") { NotificationCenter.default.post(name:.tqOpenSettings,object:nil) }.keyboardShortcut(",")
                 Button("刷新") { tracking?.keyboardRefreshRequest = UUID() }.keyboardShortcut("r")

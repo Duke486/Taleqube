@@ -3,7 +3,7 @@ import CryptoKit
 import zlib
 
 /// Secret material is stored separately from the S3 connection credentials.
-struct CloudKeyMaterial:Codable, Equatable {
+struct CloudKeyMaterial:Codable, Equatable, Sendable {
     let version:Int
     let libraryID:String
     let key:Data
@@ -34,7 +34,7 @@ struct CloudKeyMaterial:Codable, Equatable {
 
 /// Encryption primitives for the versioned cloud object format. Key distribution and
 /// migration must be completed before encrypted objects can replace the v1 journal.
-struct CloudObjectCipher {
+struct CloudObjectCipher: Sendable {
     enum Kind:String { case content, operation, checkpoint, credential }
     enum Failure:Error { case invalidKey, invalidIdentity, invalidObject, authentication }
     private let encryptionKey:SymmetricKey
@@ -185,7 +185,7 @@ struct CloudEncryptedPackage {
     }
 }
 
-struct CloudEncryptedTransport {
+struct CloudEncryptedTransport: @unchecked Sendable {
     let transport:S3Transport
     let cipher:CloudObjectCipher
     let prefix:String
@@ -267,21 +267,32 @@ struct CloudEncryptedTransport {
         let ids = Set(index.chunks).sorted()
         for offset in stride(from:0,to:ids.count,by:transport.config.concurrentReqs) {
             let groupIDs = ids[offset..<min(ids.count,offset + transport.config.concurrentReqs)]
-            try await withThrowingTaskGroup(of:(String,Data).self) { group in
-                for chunkID in groupIDs {
+            var toFetch:[(String,String)] = []
+            for chunkID in groupIDs {
+                let objectKey = prefix + "objects/" + chunkID
+                if let cached = try cachedChunk(objectKey), (try? cipher.open(cached,kind:.content,identifier:chunkID)) != nil {
+                    chunks[chunkID] = cached
+                } else {
+                    toFetch.append((chunkID,objectKey))
+                }
+            }
+            guard !toFetch.isEmpty else { continue }
+            let transport = self.transport, cipher = self.cipher
+            try await withThrowingTaskGroup(of:(String,String,Data,String?).self) { group in
+                for (chunkID,objectKey) in toFetch {
                     group.addTask {
-                        let objectKey = prefix + "objects/" + chunkID
-                        if let cached = try cachedChunk(objectKey), (try? cipher.open(cached,kind:.content,identifier:chunkID)) != nil {
-                            return (chunkID,cached)
-                        }
                         let (data,response) = try await transport.requestResponse("GET",key:objectKey)
                         _ = try cipher.open(data,kind:.content,identifier:chunkID)
-                        try saveChunk(objectKey,data)
-                        if let version = response.value(forHTTPHeaderField:"ETag"), !version.isEmpty, !version.hasPrefix("W/") { try saveVersion(objectKey,version) }
-                        return (chunkID,data)
+                        let etag = response.value(forHTTPHeaderField:"ETag")
+                        let version = etag.flatMap { !$0.isEmpty && !$0.hasPrefix("W/") ? $0 : nil }
+                        return (chunkID,objectKey,data,version)
                     }
                 }
-                for try await (chunkID,data) in group { chunks[chunkID] = data }
+                for try await (chunkID,objectKey,data,version) in group {
+                    try saveChunk(objectKey,data)
+                    if let version { try saveVersion(objectKey,version) }
+                    chunks[chunkID] = data
+                }
             }
         }
         return try CloudEncryptedPackage.assemble(manifest:manifest,identifier:id,cipher:cipher) { chunkID in

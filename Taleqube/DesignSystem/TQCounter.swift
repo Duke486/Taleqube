@@ -27,13 +27,22 @@ struct TQCounter: View {
     }
 
     private var controls: some View {
-        HStack(spacing:0) {
+        let digits = String(repeating:"0",count:max(2,String(max(value,0)).count))
+        return HStack(spacing:0) {
             stepButton(-1)
-            TextField("0",value:$value,format:.number.grouping(.never))
-                .keyboardType(.numberPad).font(.body.monospacedDigit())
-                .multilineTextAlignment(.trailing)
-                .frame(width: max(24,CGFloat(String(max(value,0)).count) * 12),height:44)
-                .accessibilityLabel(title)
+            Text(digits)
+                .font(.body.monospacedDigit())
+                .padding(.horizontal,4)
+                .frame(minHeight:44)
+                .hidden()
+                .accessibilityHidden(true)
+                .overlay {
+                    TextField("0",value:Binding(get:{ value },set:{ value = min(range.upperBound,max(range.lowerBound,$0)) }),format:.number.grouping(.never))
+                        .keyboardType(.numberPad).font(.body.monospacedDigit())
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth:.infinity,minHeight:44)
+                        .accessibilityLabel(title)
+                }
             Text(total.map { "/ \($0) " + unit } ?? unit)
                 .font(.subheadline).foregroundStyle(.secondary)
                 .fixedSize().padding(.leading,4)

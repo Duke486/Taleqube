@@ -66,7 +66,14 @@ struct MatchPickerView: View {
                                 HStack(spacing:12) {
                                     Poster(work:candidate).frame(width:52,height:78)
                                     VStack(alignment:.leading,spacing:5) {
-                                        Text(candidate.title).font(.headline).foregroundStyle(.primary)
+                                        TQTranslatedText(
+                                            sourceText: candidate.title,
+                                            scope: "title",
+                                            priority: .normal,
+                                            context: TranslationContext(kindLabel: candidate.kind.title, year: candidate.year),
+                                            debounceMs: 140
+                                        )
+                                        .font(.headline).foregroundStyle(.primary)
                                         if candidate.original != candidate.title { Text(candidate.original).font(.caption).foregroundStyle(.secondary) }
                                         Text([candidate.typeTitle,candidate.year,candidate.remoteID].filter { !$0.isEmpty }.joined(separator:" · ")).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                     }
@@ -92,7 +99,14 @@ struct MatchPickerView: View {
                         } preview: {
                             VStack(alignment:.leading,spacing:12) {
                                 Poster(work:candidate).frame(width:240,height:360)
-                                Text(candidate.title).font(.headline)
+                                TQTranslatedText(
+                                    sourceText: candidate.title,
+                                    scope: "title",
+                                    priority: .normal,
+                                    context: TranslationContext(kindLabel: candidate.kind.title, year: candidate.year),
+                                    debounceMs: 140
+                                )
+                                .font(.headline)
                                 Text(candidate.overview).font(.caption).lineLimit(6)
                             }.padding().frame(width:272)
                         }
@@ -135,12 +149,21 @@ struct MatchPickerView: View {
                         ScrollView(.horizontal) { HStack {
                             ForEach(selections.values.sorted { $0.id < $1.id }) { value in
                                 Button { selections[value.id] = nil } label: {
-                                    Label(value.title,systemImage:"xmark").lineLimit(1).padding(.horizontal,8).frame(minHeight:40)
+                                    Label(value.title,systemImage:"xmark").lineLimit(1).padding(.horizontal,8).frame(minHeight:40).contentShape(.capsule)
                                 }.accessibilityLabel("取消选择 " + value.title)
                             }
                         } }.horizontalShelfScrolling()
+                    } else {
+                        Spacer(minLength:0)
                     }
-                    confirmButton.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                    Button {
+                        confirm(selections.values.sorted { $0.id < $1.id })
+                    } label: {
+                        Text("添加 \(selections.count) 个条目")
+                            .padding(.horizontal,10).frame(minHeight:40).contentShape(.capsule)
+                    }
+                    .foregroundStyle(confirming || selections.isEmpty ? Color.secondary : Color.accentColor)
+                    .disabled(confirming || selections.isEmpty)
                 }
             } }
             .task(id:revision) {
@@ -160,7 +183,7 @@ struct MatchPickerView: View {
                 } catch is CancellationError { }
                 catch { if !Task.isCancelled { notices = [error.localizedDescription] } }
             }
-        }.presentationDetents([.large]).presentationSizing(.form).interactiveDismissDisabled(confirming)
+        }.frame(idealWidth: 660, idealHeight: 760).presentationSizing(.fitted).presentationDetents([.large]).interactiveDismissDisabled(confirming)
     }
     private func loadMore() async {
         let generation = revision

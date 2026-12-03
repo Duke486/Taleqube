@@ -122,6 +122,10 @@ struct ConnectionsView: View {
                             }
                         }
                     }
+                    ToolbarItemGroup(placement:.keyboard) {
+                        Spacer()
+                        Button("完成") { dismissKeyboard() }
+                    }
                 }
             }
         .disabled(importingArchive || readingArchive)
@@ -135,31 +139,62 @@ struct ConnectionsView: View {
             Button("继续编辑",role:.cancel) { }
         }
         .alert("操作未完成",isPresented:Binding(get:{ !error.isEmpty },set:{ if !$0 { error = "" } })) { Button("好") { error = "" } } message: { Text(error) }
-        .sheet(isPresented:$traktLogin,onDismiss:{ for key in Credentials.names.filter({ $0.hasPrefix("trakt.") }) { values[key] = Credentials.read(key); savedValues[key] = values[key] } }) { TraktDeviceLoginView() }
+        .sheet(isPresented:$traktLogin,onDismiss:{ for key in Credentials.names.filter({ $0.hasPrefix("trakt.") }) { values[key] = Credentials.read(key); savedValues[key] = values[key] } }) {
+            TraktDeviceLoginView()
+                .frame(idealWidth:520,idealHeight:520).presentationSizing(.fitted)
+        }
         .sheet(isPresented:$showLocalReset) {
-            VStack(alignment:.leading,spacing:16) {
-                Image(systemName:"exclamationmark.triangle.fill").font(.largeTitle).foregroundStyle(.red).frame(maxWidth:.infinity)
-                Text("彻底重置本机？").font(.title3.bold())
-                Text("退出并重新打开后，将清空本机资料库、设置和登录凭据，并退出同步。云端资料会保留。")
-                HStack {
-                    Button("取消") { showLocalReset = false }
-                    Spacer()
-                    Button(resetSeconds > 0 ? "确认重置（\(resetSeconds) 秒）" : "确认重置",role:.destructive) {
+            VStack(spacing:20) {
+                VStack(spacing:10) {
+                    Image(systemName:"exclamationmark.triangle.fill")
+                        .font(.system(size:42))
+                        .foregroundStyle(.red)
+                        .padding(.top,8)
+                    Text("彻底重置本机？")
+                        .font(.title3.bold())
+                        .multilineTextAlignment(.center)
+                    Text("退出并重新打开后，将清空本机资料库、设置和登录凭据，并退出同步。云端资料会保留。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal:false,vertical:true)
+                }
+                Spacer(minLength:0)
+                VStack(spacing:10) {
+                    Button(role:.destructive) {
                         guard resetSeconds == 0, !CloudSync.shared.running else { return }
                         showLocalReset = false
                         resetPending = true
-                    }.disabled(resetSeconds > 0 || CloudSync.shared.running)
+                    } label: {
+                        Text(resetSeconds > 0 ? "确认重置（\(resetSeconds) 秒）" : "确认重置")
+                            .font(.body.weight(.semibold))
+                            .frame(maxWidth:.infinity,minHeight:44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .tint(.red)
+                    .disabled(resetSeconds > 0 || CloudSync.shared.running)
+
+                    Button { showLocalReset = false } label: {
+                        Text("取消")
+                            .font(.body.weight(.medium))
+                            .frame(maxWidth:.infinity,minHeight:44)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
                 }
-            }.padding()
-                .presentationDetents([.medium])
-                .task {
-                    do {
-                        while resetSeconds > 0 {
-                            try await Task.sleep(for:.seconds(1))
-                            resetSeconds -= 1
-                        }
-                    } catch {}
-                }
+            }
+            .padding(24)
+            .frame(idealWidth:420).presentationSizing(.fitted)
+            .presentationDetents([.height(320),.medium])
+            .task {
+                do {
+                    while resetSeconds > 0 {
+                        try await Task.sleep(for:.seconds(1))
+                        resetSeconds -= 1
+                    }
+                } catch {}
+            }
         }
         .fileExporter(isPresented:$exportFile,document:exportDocument,contentType:diagnosticExport == nil ? .talequbeArchive : .json,defaultFilename:exportName) { result in
             switch result {
@@ -200,14 +235,13 @@ struct ConnectionsView: View {
     private func hasChanges(for route:String) -> Bool {
         let keys = Set(values.keys).union(savedValues.keys)
         return keys.contains { key in
-            let applies = route == "AI 服务" ? ["openai.key","deepseek.key"].contains(key) :
+            let applies = route == "AI 服务" ? key == "deepseek.key" :
                 Catalog(rawValue:route) != nil && key.hasPrefix(route + ".")
             return applies && values[key] != savedValues[key]
         }
     }
     private var aiServices: String {
-        let configured = ["OpenAI","DeepSeek"].filter { !(values[$0.lowercased() + ".key"] ?? "").isEmpty }
-        return configured.isEmpty ? "未设置" : configured.joined(separator:"、")
+        !(values["deepseek.key"] ?? "").isEmpty ? "DeepSeek" : "未设置"
     }
     @ViewBuilder private func platformSettings(_ service: Catalog) -> some View {
                     Section {
@@ -335,19 +369,18 @@ struct ConnectionsView: View {
     @State private var revealedKeys: Set<String> = []
     @ViewBuilder private var aiSettings: some View {
                 Section { Text("用于查找中文名、翻译简介和匹配平台条目。") }
-                ForEach(["openai","deepseek"],id:\.self) { service in
-                    Section(service == "openai" ? "OpenAI" : "DeepSeek") {
-                        HStack {
-                            if revealedKeys.contains(service) { TextField("API Key",text:value("\(service).key")).plainTextInput() }
-                            else { SecureField("API Key",text:value("\(service).key")).plainTextInput() }
-                            Button {
-                                if !revealedKeys.insert(service).inserted { revealedKeys.remove(service) }
-                            } label: {
-                                Image(systemName:revealedKeys.contains(service) ? "eye.slash" : "eye").frame(width:36,height:36).contentShape(.rect)
-                            }.buttonStyle(.borderless).accessibilityLabel("切换 API Key 可见性")
-                        }
+                Section("DeepSeek") {
+                    HStack {
+                        if revealedKeys.contains("deepseek") { TextField("API Key",text:value("deepseek.key")).plainTextInput() }
+                        else { SecureField("API Key",text:value("deepseek.key")).plainTextInput() }
+                        Button {
+                            if !revealedKeys.insert("deepseek").inserted { revealedKeys.remove("deepseek") }
+                        } label: {
+                            Image(systemName:revealedKeys.contains("deepseek") ? "eye.slash" : "eye").frame(width:36,height:36).contentShape(.rect)
+                        }.buttonStyle(.borderless).accessibilityLabel("切换 API Key 可见性")
                     }
                 }
+                AITranslationSettingsSections(apiKeyDraft:values["deepseek.key"] ?? "")
     }
     @ViewBuilder private var backupSettings: some View {
             Section("导出") {
@@ -520,6 +553,9 @@ struct ConnectionsView: View {
             } }
         } catch { self.error = error.localizedDescription }
     }
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
+    }
 
 }
 
@@ -597,5 +633,286 @@ struct TraktDeviceLoginView:View {
                 self.error = error.localizedDescription
             }
         }
+    }
+}
+
+private struct AITranslationSettingsSections: View {
+    let apiKeyDraft: String
+
+    @State private var settings = TranslationSettings.shared
+    @State private var usage = TranslationUsageTracker.shared
+    @State private var isTesting = false
+    @State private var testStatusMessage: String?
+    @State private var testSucceeded = false
+    @State private var showAdvanced = false
+    @State private var cacheEntryCount = 0
+    @State private var showClearCacheConfirm = false
+
+    private var effectiveAPIKey: String {
+        let draft = apiKeyDraft.trimmingCharacters(in:.whitespacesAndNewlines)
+        return draft.isEmpty ? (settings.hasAPIKey ? "configured" : "") : draft
+    }
+
+    var body: some View {
+        @Bindable var bindableSettings = settings
+
+        Group {
+            Section {
+                Toggle(isOn:$bindableSettings.isEnabled) {
+                    Label("启用 AI 翻译",systemImage:"translate")
+                }
+
+                Button {
+                    runConnectionTest()
+                } label: {
+                    HStack {
+                        Label("测试连接",systemImage:"bolt.horizontal.circle")
+                        Spacer()
+                        if isTesting {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
+                }
+                .disabled(isTesting || effectiveAPIKey.isEmpty)
+
+                if let testStatusMessage {
+                    HStack(spacing:8) {
+                        Image(systemName:testSucceeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(testSucceeded ? .green : .orange)
+                        Text(testStatusMessage)
+                            .font(.footnote)
+                            .foregroundStyle(testSucceeded ? Color.secondary : Color.orange)
+                    }
+                }
+
+                DisclosureGroup("高级翻译接口与并发设置",isExpanded:$showAdvanced) {
+                    VStack(alignment:.leading,spacing:4) {
+                        Text("Base URL（兼容 OpenAI 协议）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField(TranslationConfigSnapshot.defaultBaseURL,text:$bindableSettings.baseURL)
+                            .plainTextInput()
+                            .keyboardType(.URL)
+                            .font(.callout.monospaced())
+                    }
+                    .padding(.vertical,2)
+
+                    VStack(alignment:.leading,spacing:4) {
+                        Text("模型名称")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField(TranslationConfigSnapshot.defaultModel,text:$bindableSettings.model)
+                            .plainTextInput()
+                            .font(.callout.monospaced())
+                    }
+                    .padding(.vertical,2)
+
+                    Stepper(value:$bindableSettings.maxConcurrency,in:TranslationConfigSnapshot.minAllowedConcurrency...TranslationConfigSnapshot.maxAllowedConcurrency) {
+                        HStack {
+                            Text("最大并发请求数")
+                            Spacer()
+                            Text("\(settings.maxConcurrency)")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+
+                    Button("恢复默认参数") {
+                        settings.resetAdvancedDefaults()
+                    }
+                    .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("AI 翻译引擎")
+            } footer: {
+                if let broken = settings.circuitBrokenMessage {
+                    Text("⚠️ \(broken)")
+                        .foregroundStyle(.orange)
+                } else {
+                    Text("默认复用上方 DeepSeek API Key，支持流式批量翻译、长简介分块与本地持久化缓存。")
+                }
+            }
+
+            Section {
+                usageStatsCardGrid
+                    .listRowInsets(EdgeInsets(top:6,leading:0,bottom:6,trailing:0))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            } header: {
+                Text("翻译用量统计")
+            }
+
+            Section {
+                HStack {
+                    Label("本地译文缓存",systemImage:"internaldrive")
+                    Spacer()
+                    Text("\(cacheEntryCount) 条")
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+
+                Button(role:.destructive) {
+                    showClearCacheConfirm = true
+                } label: {
+                    Label("清空翻译缓存",systemImage:"trash")
+                }
+
+                Button {
+                    usage.reset()
+                } label: {
+                    Label("重置用量统计",systemImage:"arrow.counterclockwise")
+                }
+                .foregroundStyle(.secondary)
+            } header: {
+                Text("译文缓存管理")
+            } footer: {
+                Text("译文缓存跨模型共享，二次打开同一作品或常见标签零延迟、零 Token 消耗。")
+            }
+        }
+        .task {
+            cacheEntryCount = await TranslationService.shared.cacheEntryCount()
+        }
+        .onChange(of:apiKeyDraft) { _,_ in
+            testStatusMessage = nil
+        }
+        .confirmationDialog("清空所有本地翻译缓存？",isPresented:$showClearCacheConfirm,titleVisibility:.visible) {
+            Button("清空缓存",role:.destructive) {
+                Task {
+                    await TranslationService.shared.clearCache()
+                    cacheEntryCount = await TranslationService.shared.cacheEntryCount()
+                }
+            }
+            Button("取消",role:.cancel) {}
+        }
+    }
+
+    private func runConnectionTest() {
+        isTesting = true
+        testStatusMessage = nil
+        let overrideKey = apiKeyDraft.trimmingCharacters(in:.whitespacesAndNewlines)
+        Task {
+            do {
+                let res = try await TranslationService.shared.testConnection(apiKeyOverride:overrideKey.isEmpty ? nil : overrideKey)
+                testSucceeded = true
+                testStatusMessage = "连接成功 · \(res.latencyMs) ms · \(res.model)（「\(res.sampleOutput)」）"
+            } catch let err as TranslationClientError {
+                testSucceeded = false
+                switch err {
+                case .unauthorized(_,let msg):
+                    testStatusMessage = "鉴权失败：\(msg)"
+                case .rateLimited:
+                    testStatusMessage = "请求过于频繁（HTTP 429），请稍后再试"
+                case .invalidConfiguration(let msg):
+                    testStatusMessage = msg
+                case .contentFiltered(let msg):
+                    testStatusMessage = "内容审核拦截：\(msg)"
+                case .transientNetwork(let msg):
+                    testStatusMessage = "网络错误：\(msg)"
+                case .invalidResponse(let msg):
+                    testStatusMessage = "响应解析失败：\(msg)"
+                }
+            } catch {
+                testSucceeded = false
+                testStatusMessage = "连接失败：\(error.localizedDescription)"
+            }
+            isTesting = false
+        }
+    }
+
+    private var usageStatsCardGrid: some View {
+        let columns = [
+            GridItem(.flexible(),spacing:10),
+            GridItem(.flexible(),spacing:10),
+        ]
+        return LazyVGrid(columns:columns,spacing:10) {
+            UsageStatCard(
+                title:"累计 Token",
+                value:formatNumber(usage.totalTokens),
+                subtitle:"已请求 \(formatNumber(usage.apiRequests)) 次",
+                symbol:"sparkles",
+                tint:.blue
+            )
+            UsageStatCard(
+                title:"输入 / 输出",
+                value:formatNumber(usage.promptTokens),
+                subtitle:"输出 \(formatNumber(usage.completionTokens))",
+                symbol:"arrow.left.arrow.right.circle.fill",
+                tint:.indigo
+            )
+            UsageStatCard(
+                title:"前缀缓存命中",
+                value:"\(usage.prefixCacheHitRatePercent)%",
+                subtitle:"命中 \(formatNumber(usage.promptCacheHitTokens))",
+                symbol:"bolt.circle.fill",
+                tint:.teal
+            )
+            UsageStatCard(
+                title:"本地零费命中",
+                value:formatNumber(usage.localCacheHits),
+                subtitle:"0 Token 消耗",
+                symbol:"checkmark.seal.fill",
+                tint:.green
+            )
+        }
+    }
+
+    private func formatNumber(_ value:Int) -> String {
+        if value >= 1_000_000 {
+            return String(format:"%.2fM",Double(value) / 1_000_000.0)
+        }
+        if value >= 10_000 {
+            return String(format:"%.1fK",Double(value) / 1_000.0)
+        }
+        return "\(value)"
+    }
+}
+
+private struct UsageStatCard: View {
+    let title: String
+    let value: String
+    let subtitle: String
+    let symbol: String
+    let tint: Color
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:8) {
+            HStack(spacing:6) {
+                Image(systemName:symbol)
+                    .font(.system(size:13,weight:.semibold))
+                    .foregroundStyle(tint)
+                    .frame(width:24,height:24)
+                    .background(tint.opacity(0.14),in:RoundedRectangle(cornerRadius:7,style:.continuous))
+
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Text(value)
+                .font(.system(size:22,weight:.bold,design:.rounded))
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+
+            Text(subtitle)
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .monospacedDigit()
+                .lineLimit(1)
+        }
+        .frame(maxWidth:.infinity,alignment:.leading)
+        .padding(.horizontal,13)
+        .padding(.vertical,12)
+        .background(
+            Color(uiColor:.secondarySystemGroupedBackground),
+            in:RoundedRectangle(cornerRadius:16,style:.continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius:16,style:.continuous)
+                .strokeBorder(Color(uiColor:.separator).opacity(0.18),lineWidth:0.5)
+        )
     }
 }

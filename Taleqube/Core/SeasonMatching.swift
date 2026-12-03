@@ -332,7 +332,7 @@ struct SeasonMatchResult: Sendable {
     }
     private func performMatch(catalog:MatchCatalog, platform:Catalog, existing:[PlatformAssociation], replace:Bool,
                selected:[Work]? = nil, requireEpisodes:Bool = false, reconsiderSelected:Bool = false, update:@escaping @MainActor @Sendable (String)->Void) async throws -> SeasonMatchResult {
-        guard ai.available else { throw APIError.message("请配置 DeepSeek 或 OpenAI 匹配服务") }
+        guard ai.available else { throw APIError.message("请配置 DeepSeek 匹配服务") }
         var membershipFallback: [String:PlatformAssociation] = [:]
         var candidates = selected ?? []
         var notes: [String] = []

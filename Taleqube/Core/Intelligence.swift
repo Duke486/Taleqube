@@ -6,7 +6,12 @@ import CoreFoundation
     private var metadataCache: [String:String] = [:]
     let api: CatalogAPI
     let credential: (String) -> String
-    init(api: CatalogAPI? = nil, credential: @escaping (String) -> String = Credentials.read) { self.api = api ?? .shared; self.credential = credential }
+    private let usesSharedCache: Bool
+    init(api: CatalogAPI? = nil, credential: @escaping (String) -> String = Credentials.read) {
+        self.api = api ?? .shared
+        self.credential = credential
+        self.usesSharedCache = (api == nil || api === CatalogAPI.shared)
+    }
     var hasDeepSeek: Bool { !credential("deepseek.key").isEmpty }
     static let model = "deepseek-flash"
     var available: Bool { hasDeepSeek }
@@ -160,8 +165,54 @@ import CoreFoundation
     func translateOverview(_ raw: String) async throws -> String {
         let text = MediaLanguage.plainText(raw)
         guard !text.isEmpty, !MediaLanguage.isChinese(text) else { return text }
-        guard text.count <= 4000 else { throw APIError.message("简介超过 4000 字，已保留原文。") }
-        let object = try await run(task:"Translate the supplied synopsis to Simplified Chinese. Translate every sentence completely. Preserve all plot details, names and paragraph structure. Do not summarize, abridge or omit information; add no commentary. Return {\"overview\":string}.",payload:String(text.prefix(4000)),translation:true,maxTokens:5000)
+        let fullKey = TranslationCacheStore.cacheKey(text:text,scope:"overview",contextFingerprint:"")
+        if usesSharedCache {
+            if case .positive(let cached) = TranslationCacheStore.shared.lookupMemorySync(key:fullKey) {
+                TranslationUsageTracker.shared.recordLocalCacheHit()
+                return cached
+            }
+            if case .positive(let cached) = await TranslationCacheStore.shared.lookup(key:fullKey) {
+                TranslationUsageTracker.shared.recordLocalCacheHit()
+                return cached
+            }
+        }
+        if text.count <= 4000 {
+            let translated = try await translateOverviewChunk(text)
+            if usesSharedCache {
+                await TranslationCacheStore.shared.storePositive(key:fullKey,translatedText:translated)
+            }
+            return translated
+        }
+        let chunks = TranslationChunker.split(text,maxChunkChars:2000)
+        let results = try await AIRequestDeadline.map(chunks,limit:4) { chunk -> (Int,String) in
+            let chunkText = MediaLanguage.plainText(chunk.text)
+            guard !chunkText.isEmpty, !MediaLanguage.isChinese(chunkText) else { return (chunk.index,chunk.text) }
+            let chunkKey = TranslationCacheStore.cacheKey(text:chunkText,scope:"overview",contextFingerprint:"")
+            if self.usesSharedCache {
+                if case .positive(let cached) = TranslationCacheStore.shared.lookupMemorySync(key:chunkKey) {
+                    TranslationUsageTracker.shared.recordLocalCacheHit()
+                    return (chunk.index,cached)
+                }
+                if case .positive(let cached) = await TranslationCacheStore.shared.lookup(key:chunkKey) {
+                    TranslationUsageTracker.shared.recordLocalCacheHit()
+                    return (chunk.index,cached)
+                }
+            }
+            let piece = try await self.translateOverviewChunk(chunkText)
+            if self.usesSharedCache {
+                await TranslationCacheStore.shared.storePositive(key:chunkKey,translatedText:piece)
+            }
+            return (chunk.index,piece)
+        }
+        let translatedByIndex = Dictionary(uniqueKeysWithValues:results)
+        let assembled = MediaLanguage.plainText(TranslationChunker.reassemble(chunks:chunks,translatedByIndex:translatedByIndex))
+        if usesSharedCache, !assembled.isEmpty {
+            await TranslationCacheStore.shared.storePositive(key:fullKey,translatedText:assembled)
+        }
+        return assembled
+    }
+    private func translateOverviewChunk(_ text: String) async throws -> String {
+        let object = try await run(task:"Translate the supplied synopsis to Simplified Chinese. Translate every sentence completely. Preserve all plot details, names and paragraph structure. Do not summarize, abridge or omit information; add no commentary. Return {\"overview\":string}.",payload:text,translation:true,maxTokens:5000)
         guard let overview = object["overview"] as? String, !overview.isEmpty else { throw APIError.message("简介翻译为空") }
         return MediaLanguage.plainText(overview)
     }
@@ -347,11 +398,43 @@ extension Intelligence {
     /// Stable field IDs make responses independent of order and allow partial-response repair.
     func translateMetadata(_ fields:[String:String], work:Work) async throws -> [String:String] {
         guard available else { return fields }
-        let contextKey = work.id + "|" + work.title + "|" + work.original + "|" + String(work.overview.prefix(1500))
-        func cacheKey(_ text:String) -> String { contextKey + "\u{1f}" + text }
+        let workContextKey = work.id + "|" + work.title + "|" + work.original
+        let workFingerprint = TranslationCacheStore.shortFingerprint(workContextKey)
+        func isGenericField(_ id:String, _ text:String) -> Bool {
+            if id.hasSuffix(".role") { return true }
+            let trimmed = text.trimmingCharacters(in:.whitespacesAndNewlines)
+            return !id.hasSuffix(".name") && !id.hasSuffix(".description") && id != "biography"
+                && trimmed.count <= 28 && !trimmed.contains("\n") && !trimmed.contains(".")
+        }
+        func contextFingerprint(_ id:String, _ text:String) -> String {
+            isGenericField(id,text) ? "" : workFingerprint
+        }
+        func cacheKey(_ id:String, _ text:String) -> String {
+            let fp = contextFingerprint(id,text)
+            return (fp.isEmpty ? "global" : workContextKey) + "\u{1f}" + text
+        }
+        func persistentKey(_ id:String, _ text:String) -> String {
+            TranslationCacheStore.cacheKey(text:text,scope:"metadata",contextFingerprint:contextFingerprint(id,text))
+        }
         var initial = fields
-        for (id,text) in fields { if let cached = metadataCache[cacheKey(text)] { initial[id] = cached } }
-        let pending = fields.filter { !$0.value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && $0.value.unicodeScalars.contains(where:{ CharacterSet.letters.contains($0) }) && metadataCache[cacheKey($0.value)] == nil }
+        for (id,text) in fields {
+            let memKey = cacheKey(id,text)
+            if let cached = metadataCache[memKey] {
+                initial[id] = cached
+            } else if usesSharedCache {
+                let diskKey = persistentKey(id,text)
+                if case .positive(let cached) = TranslationCacheStore.shared.lookupMemorySync(key:diskKey) {
+                    metadataCache[memKey] = cached
+                    initial[id] = cached
+                    TranslationUsageTracker.shared.recordLocalCacheHit()
+                } else if case .positive(let cached) = await TranslationCacheStore.shared.lookup(key:diskKey) {
+                    metadataCache[memKey] = cached
+                    initial[id] = cached
+                    TranslationUsageTracker.shared.recordLocalCacheHit()
+                }
+            }
+        }
+        let pending = fields.filter { !$0.value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && $0.value.unicodeScalars.contains(where:{ CharacterSet.letters.contains($0) }) && metadataCache[cacheKey($0.key,$0.value)] == nil }
         guard !pending.isEmpty else { return initial }
         if let large = pending.first(where:{ $0.value.count > 5000 }) {
             let characters = Array(large.value)
@@ -359,17 +442,24 @@ extension Intelligence {
                 (String(index),String(characters[start..<min(characters.count,start+4000)]))
             }
             let translated = try await translateMetadata(Dictionary(uniqueKeysWithValues:chunks),work:work)
-            initial[large.key] = chunks.map { translated[$0.0] ?? $0.1 }.joined()
-            metadataCache[cacheKey(large.value)] = initial[large.key]
+            let joined = chunks.map { translated[$0.0] ?? $0.1 }.joined()
+            initial[large.key] = joined
+            metadataCache[cacheKey(large.key,large.value)] = joined
+            if usesSharedCache {
+                await TranslationCacheStore.shared.storePositive(key:persistentKey(large.key,large.value),translatedText:joined)
+            }
             let rest = fields.filter { $0.key != large.key }
             return initial.merging(try await translateMetadata(rest,work:work),uniquingKeysWith:{ _,new in new })
         }
         let keys = pending.keys.sorted()
         if keys.count > 16 || pending.values.reduce(0,{ $0 + $1.count }) > 6000 && keys.count > 1 {
             let midpoint = keys.count / 2
-            let first = try await translateMetadata(Dictionary(uniqueKeysWithValues:keys.prefix(midpoint).map { ($0,pending[$0]!) }),work:work)
-            let second = try await translateMetadata(Dictionary(uniqueKeysWithValues:keys.dropFirst(midpoint).map { ($0,pending[$0]!) }),work:work)
-            return initial.merging(first,uniquingKeysWith:{ _,new in new }).merging(second,uniquingKeysWith:{ _,new in new })
+            let firstFields = Dictionary(uniqueKeysWithValues:keys.prefix(midpoint).map { ($0,pending[$0]!) })
+            let secondFields = Dictionary(uniqueKeysWithValues:keys.dropFirst(midpoint).map { ($0,pending[$0]!) })
+            async let first = translateMetadata(firstFields,work:work)
+            async let second = translateMetadata(secondFields,work:work)
+            let (firstResult, secondResult) = try await (first, second)
+            return initial.merging(firstResult,uniquingKeysWith:{ _,new in new }).merging(secondResult,uniquingKeysWith:{ _,new in new })
         }
         var result = initial
         var missing = pending
@@ -384,8 +474,13 @@ extension Intelligence {
                 if missing.isEmpty {
                     if metadataCache.count > 4000 { metadataCache.removeAll(keepingCapacity:true) }
                     for (id,raw) in pending {
-                        metadataCache[cacheKey(raw)] = result[id]
-                        if let text = result[id] { metadataCache[cacheKey(text)] = text }
+                        if let text = result[id] {
+                            metadataCache[cacheKey(id,raw)] = text
+                            metadataCache[cacheKey(id,text)] = text
+                            if usesSharedCache {
+                                await TranslationCacheStore.shared.storePositive(key:persistentKey(id,raw),translatedText:text)
+                            }
+                        }
                     }
                     return result
                 }

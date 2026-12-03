@@ -78,6 +78,15 @@ private struct DiagnosticState: Codable, Sendable {
         guard let database else { throw APIError.message("诊断存储不可用") }
         try writer.sync { try Self.write(restored,to:database) }; state = restored
     }
+    func restoreArchiveAsync(_ data:Data) async throws {
+        let restored = try JSONDecoder().decode(DiagnosticState.self,from:data)
+        if let storageError { throw storageError }
+        guard let database else { throw APIError.message("诊断存储不可用") }
+        try await withCheckedThrowingContinuation { (continuation:CheckedContinuation<Void,Error>) in
+            writer.async { continuation.resume(with:Result { try Self.write(restored,to:database) }) }
+        }
+        state = restored
+    }
     nonisolated private static func write(_ state:DiagnosticState,to database:LibraryDatabase) throws {
         try database.transaction {
             let existing = Set(try database.keys("events")), wanted = Set(state.events.map { String($0.id) })

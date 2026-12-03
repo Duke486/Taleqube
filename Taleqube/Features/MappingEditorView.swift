@@ -1,5 +1,12 @@
 import SwiftUI
 
+private enum MappingAppendMode: String, CaseIterable, Identifiable {
+    case sequential = "连续一对一"
+    case oneToMany = "平台一集对应多集"
+    case manyToOne = "平台多集对应一集"
+    var id: String { rawValue }
+}
+
 struct MappingEditorView: View {
     let association: PlatformAssociation
     let tmdb: Work
@@ -16,12 +23,12 @@ struct MappingEditorView: View {
     @State private var tmdbSeason = 1
     @State private var tmdbFirst = 1
     @State private var length = 1
-    @State private var mode = "连续一对一"
+    @State private var mode: MappingAppendMode = .sequential
     @State private var error: String?
     @State private var loading = false
     private var mappingPreview: String {
-        let lastSource = platformFirst + (mode == "平台一集对应多集" ? 0 : length - 1)
-        let lastTMDB = tmdbFirst + (mode == "平台多集对应一集" ? 0 : length - 1)
+        let lastSource = platformFirst + (mode == .oneToMany ? 0 : length - 1)
+        let lastTMDB = tmdbFirst + (mode == .manyToOne ? 0 : length - 1)
         let source = lastSource == platformFirst ? String(platformFirst) : "\(platformFirst)–\(lastSource)"
         let destination = "S\(tmdbSeason)E\(tmdbFirst)" + (lastTMDB == tmdbFirst ? "" : "–S\(tmdbSeason)E\(lastTMDB)")
         return "平台 " + source + " → " + destination
@@ -53,7 +60,7 @@ struct MappingEditorView: View {
                     Text("未建立集映射时仍可继承已确认季的评分；进度暂停同步。").font(.caption).foregroundStyle(.secondary)
                 }
                 Section("添加对应") {
-                    Picker("方式",selection:$mode) { ForEach(["连续一对一","平台一集对应多集","平台多集对应一集"],id:\.self) { Text($0) } }
+                    Picker("方式",selection:$mode) { ForEach(MappingAppendMode.allCases) { Text($0.rawValue).tag($0) } }
                     TQCounter(title:"平台起始集",value:Binding(get:{ platformFirst },set:{ platformFirst = min(100000,max(1,$0)) }),range:1...100000,unit:"集")
                     Picker("TMDB 季",selection:$tmdbSeason) { ForEach(units) { Text($0.title).tag($0.season) } }
                     TQCounter(title:"TMDB 起始集",value:Binding(get:{ tmdbFirst },set:{ tmdbFirst = min(100000,max(1,$0)) }),range:1...100000,unit:"集")
@@ -85,14 +92,15 @@ struct MappingEditorView: View {
                 count = map?.platformEpisodeCount.map(String.init) ?? ""
                 tmdbSeason = units.first?.season ?? 1
             }
-        }.presentationSizing(.form)
+        }.frame(idealWidth: 660, idealHeight: 760).presentationSizing(.fitted).presentationDetents([.large])
     }
     private func appendMapping() {
-        if mode == "连续一对一" {
+        switch mode {
+        case .sequential:
             rows += (0..<length).map { EpisodeCorrespondence(platformEpisodes:[platformFirst + $0],tmdbEpisodes:[EpisodeAddress(season:tmdbSeason,number:tmdbFirst + $0)]) }
-        } else if mode == "平台一集对应多集" {
+        case .oneToMany:
             rows.append(EpisodeCorrespondence(platformEpisodes:[platformFirst],tmdbEpisodes:(0..<length).map { EpisodeAddress(season:tmdbSeason,number:tmdbFirst + $0) }))
-        } else {
+        case .manyToOne:
             rows.append(EpisodeCorrespondence(platformEpisodes:Array(platformFirst..<(platformFirst + length)),tmdbEpisodes:[EpisodeAddress(season:tmdbSeason,number:tmdbFirst)]))
         }
         selectedSeasons.insert(tmdbSeason)

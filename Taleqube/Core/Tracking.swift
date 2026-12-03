@@ -286,14 +286,15 @@ struct Backup: Codable {
     var recordsRevision = UUID()
     var associationsRevision = UUID()
     var displayRevision = UUID()
+    var deliveriesRevision = UUID()
     enum CodingKeys:String,CodingKey {
         case bookFormats, acknowledgedDeliveryErrors, version, records, deliveries, translations, handledHistory, localizations, associations, history, recommendations
     }
     var bookFormats: [String:String]? { didSet { displayRevision = UUID() } }
-    var acknowledgedDeliveryErrors: [String:String]?
+    var acknowledgedDeliveryErrors: [String:String]? { didSet { deliveriesRevision = UUID() } }
     var version = 1
     var records: [String: TrackingRecord] = [:] { didSet { recordsRevision = UUID() } }
-    var deliveries: [Delivery] = []
+    var deliveries: [Delivery] = [] { didSet { deliveriesRevision = UUID() } }
     var translations: [String:[String]] = [:]
     var handledHistory: Set<String> = []
     var localizations: LocalizationArchive? { didSet { displayRevision = UUID() } }
@@ -371,6 +372,8 @@ final class CredentialVault: @unchecked Sendable {
 
 enum Credentials {
     static let didChange = Notification.Name("Taleqube.credentialsChanged")
+    private static let cacheLock = NSLock()
+    private nonisolated(unsafe) static var itemCache: [String:String] = [:]
     private static let vault = CredentialVault(read:readItem,write:writeItem,changed:{ name in
         NotificationCenter.default.post(name:didChange,object:name)
     })
@@ -383,29 +386,45 @@ enum Credentials {
         try vault.write(values,ifUnchanged:expected)
     }
     private static func readItem(_ name:String) throws -> String {
+        cacheLock.lock()
+        if let cached = itemCache[name] { cacheLock.unlock(); return cached }
+        cacheLock.unlock()
         let q: [String: Any] = [kSecClass as String:kSecClassGenericPassword, kSecAttrService as String:"app.anishelf.connections", kSecAttrAccount as String:name, kSecReturnData as String:true]
         var item: CFTypeRef?
         let status = SecItemCopyMatching(q as CFDictionary, &item)
-        if status == errSecItemNotFound { return "" }
+        if status == errSecItemNotFound {
+            cacheLock.lock(); itemCache[name] = ""; cacheLock.unlock()
+            return ""
+        }
         guard status == errSecSuccess, let data = item as? Data, let value = String(data:data,encoding:.utf8) else { throw APIError.message("无法读取凭据（\(status)）") }
+        cacheLock.lock(); itemCache[name] = value; cacheLock.unlock()
         return value
     }
     private static func writeItem(_ name: String, _ value: String) throws {
         let q: [String: Any] = [kSecClass as String:kSecClassGenericPassword, kSecAttrService as String:"app.anishelf.connections", kSecAttrAccount as String:name]
         if value.isEmpty {
             let status = SecItemDelete(q as CFDictionary)
-            guard status == errSecSuccess || status == errSecItemNotFound else { throw APIError.message("无法删除凭据（\(status)）") }
+            guard status == errSecSuccess || status == errSecItemNotFound else {
+                cacheLock.lock(); itemCache.removeValue(forKey:name); cacheLock.unlock()
+                throw APIError.message("无法删除凭据（\(status)）")
+            }
+            cacheLock.lock(); itemCache[name] = ""; cacheLock.unlock()
             return
         }
         let a: [String: Any] = [kSecValueData as String:Data(value.utf8), kSecAttrAccessible as String:kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
         var status = SecItemUpdate(q as CFDictionary, a as CFDictionary)
         if status == errSecItemNotFound { status = SecItemAdd(q.merging(a) { _, n in n } as CFDictionary, nil) }
         if status == errSecMissingEntitlement {
+            cacheLock.lock(); itemCache.removeValue(forKey:name); cacheLock.unlock()
             throw APIError.message("当前安装缺少钥匙串签名权限（-34018），请安装正式签名的 Taleqube 后重试。")
         }
-        guard status == errSecSuccess else { throw APIError.message("无法保存凭据（\(status)）") }
+        guard status == errSecSuccess else {
+            cacheLock.lock(); itemCache.removeValue(forKey:name); cacheLock.unlock()
+            throw APIError.message("无法保存凭据（\(status)）")
+        }
+        cacheLock.lock(); itemCache[name] = value; cacheLock.unlock()
     }
-    static let names = ["openai.key", "deepseek.key", "tmdb.token", "tmdb.session", "trakt.clientID", "trakt.token", "trakt.refresh", "anilist.token", "mal.clientID", "mal.token", "mal.refresh", "bangumi.token"]
+    static let names = ["deepseek.key", "tmdb.token", "tmdb.session", "trakt.clientID", "trakt.token", "trakt.refresh", "anilist.token", "mal.clientID", "mal.token", "mal.refresh", "bangumi.token"]
 }
 enum AccountState: Equatable {
     case disconnected, checking, connected(String), expired, unavailable
@@ -1087,7 +1106,13 @@ struct PreparedTrackingLibrary: @unchecked Sendable {
     let generation:Data
     @MainActor static func load(directory:URL,diagnostics:DiagnosticLog) async throws -> PreparedTrackingLibrary {
         try diagnostics.checkStorage()
-        let database = try await Task.detached(priority:.userInitiated) { try LibraryDatabase(directory:directory) }.value
+        let database = try await Task.detached(priority:.userInitiated) {
+            _ = try? Credentials.readValuesChecked(Credentials.names)
+            #if os(iOS)
+            _ = try? TokenVault.readChecked()
+            #endif
+            return try LibraryDatabase(directory:directory)
+        }.value
         try LibraryImportRecovery.recover(directory:directory,database:database,diagnostics:diagnostics)
         return try await Task.detached(priority:.userInitiated) {
             return PreparedTrackingLibrary(database:database,backup:try database.loadBackup() ?? Backup(),snapshots:try database.loadSnapshots(),generation:Data((try database.state("library.generation") ?? "0").utf8))
@@ -1108,15 +1133,45 @@ enum CloudChangeTrigger { case immediate, afterAssociationQuietPeriod }
         return values
     }
     @ObservationIgnored var cloudWriteCredentials:([String:String]) throws -> Void = Credentials.writeValues
-    var backup = Backup() { didSet {
+    @ObservationIgnored var backup = Backup() { didSet {
         backupRevision = UUID()
-        if oldValue.recordsRevision != backup.recordsRevision { libraryIdentityIndex = nil }
-        if oldValue.associationsRevision != backup.associationsRevision { associationIdentityIndex = nil }
+        if oldValue.recordsRevision != backup.recordsRevision { libraryIdentityIndex = nil; recordsRevision = backup.recordsRevision }
+        if oldValue.associationsRevision != backup.associationsRevision { associationIdentityIndex = nil; associationsRevision = backup.associationsRevision }
+        if oldValue.displayRevision != backup.displayRevision { displayRevision = backup.displayRevision }
+        if oldValue.deliveriesRevision != backup.deliveriesRevision {
+            deliveriesRevision = backup.deliveriesRevision
+            refreshDeliveryIndex()
+        }
     } }
+    private(set) var recordsRevision = UUID()
+    private(set) var associationsRevision = UUID()
+    private(set) var displayRevision = UUID()
+    private(set) var deliveriesRevision = UUID()
+    private(set) var deliveryErrorCount = 0
+    var deliveries: [Delivery] { _ = deliveriesRevision; return backup.deliveries }
+    @ObservationIgnored private var failedDeliveriesByRecord: [String:[Delivery]] = [:]
+    private func refreshDeliveryIndex() {
+        var byRecord: [String:[Delivery]] = [:]
+        var unacknowledged = 0
+        for delivery in backup.deliveries where delivery.isError {
+            byRecord[delivery.record.id,default:[]].append(delivery)
+            if backup.acknowledgedDeliveryErrors?[delivery.id.uuidString] != delivery.state {
+                unacknowledged += 1
+            }
+        }
+        failedDeliveriesByRecord = byRecord
+        if deliveryErrorCount != unacknowledged { deliveryErrorCount = unacknowledged }
+    }
+    func failedDeliveries(for recordID:String?) -> [Delivery] {
+        _ = deliveriesRevision
+        guard let recordID else { return [] }
+        return failedDeliveriesByRecord[recordID] ?? []
+    }
     @ObservationIgnored private var backupRevision = UUID()
     @ObservationIgnored var libraryIdentityIndex: [String:String]?
     @ObservationIgnored private var associationIdentityIndex: [String:String]?
     private func cachedAssociation(for work:Work) -> AssociationState? {
+        _ = associationsRevision
         if let direct = backup.associations?[work.id] { return direct }
         if associationIdentityIndex == nil {
             var index: [String:String] = [:]
@@ -1131,6 +1186,7 @@ enum CloudChangeTrigger { case immediate, afterAssociationQuietPeriod }
         return associationIdentityIndex?[work.id].flatMap { backup.associations?[$0] }
     }
     func indexedLibraryRecord(_ id:String) -> TrackingRecord? {
+        _ = recordsRevision
         if let direct = backup.records[id] { return direct }
         if libraryIdentityIndex == nil {
             var index: [String:String] = [:]
@@ -1158,6 +1214,8 @@ enum CloudChangeTrigger { case immediate, afterAssociationQuietPeriod }
     }
     struct PlatformShelfRows {
         let records:[TrackingRecord]
+        let works:[Work]
+        let recordsByID:[String:TrackingRecord]
         let pending:[TrackingRecord]
         let collectionIDs:Set<String>
     }
@@ -1173,8 +1231,8 @@ enum CloudChangeTrigger { case immediate, afterAssociationQuietPeriod }
     }
     @ObservationIgnored private var platformShelfCache:[Catalog:(PlatformShelfQuery,PlatformShelfRows)] = [:]
     func platformShelfRows(source:Catalog,media:String,query:String,status:String,unimportedOnly:Bool) -> PlatformShelfRows {
-        let key = PlatformShelfQuery(libraryRevision:platformLibraryRevision,recordsRevision:backup.recordsRevision,
-                                     associationsRevision:backup.associationsRevision,displayRevision:backup.displayRevision,
+        let key = PlatformShelfQuery(libraryRevision:platformLibraryRevision,recordsRevision:recordsRevision,
+                                     associationsRevision:associationsRevision,displayRevision:displayRevision,
                                      media:media,query:query,status:status,unimportedOnly:unimportedOnly)
         if let cached = platformShelfCache[source], cached.0 == key { return cached.1 }
         let groups = platformShelfGroups(library[source.rawValue] ?? [],source:source)
@@ -1185,7 +1243,9 @@ enum CloudChangeTrigger { case immediate, afterAssociationQuietPeriod }
                 && (query.isEmpty || platformDisplay($0.work).title.localizedCaseInsensitiveContains(query)
                     || $0.work.title.localizedCaseInsensitiveContains(query) || $0.work.original.localizedCaseInsensitiveContains(query))
         } }
-        let result = PlatformShelfRows(records:records,pending:records.filter { libraryRecord(for:$0.work) == nil },
+        let result = PlatformShelfRows(records:records,works:records.map(\.work),
+                                       recordsByID:Dictionary(uniqueKeysWithValues:records.map { ($0.id,$0) }),
+                                       pending:records.filter { libraryRecord(for:$0.work) == nil },
                                        collectionIDs:Set(groups.lazy.filter { $0.count > 1 }.flatMap { $0.map(\.id) }))
         platformShelfCache[source] = (key,result)
         return result
@@ -1198,29 +1258,29 @@ enum CloudChangeTrigger { case immediate, afterAssociationQuietPeriod }
     var browseFilters = AniListFilters()
     var hasMoreDiscoveries = false
     var loadingMore = false
-    private var discoveryPage = 1
+    @ObservationIgnored private var discoveryPage = 1
     var homeRecommendations: [Work] = []
     var recommendations: [String:[Work]] = [:]
     var searchTerms: [String] = []
     var searchNotices: [String] = []
     var translatingTitles = false
     var resolvingBookFormats = false
-    private var pendingTitles: [String:Work] = [:]
-    private var pendingOverviews: [String:SharedAIRequest<String>] = [:]
-    private var attemptedTitles: Set<String> = []
-    private var platformChecked: Set<String> = []
-    private var bookFormatChecked: Set<String> = []
-    private var titleBatchTask: Task<Void,Never>?
-    private var searchTask: Task<SearchResult,Error>?
+    @ObservationIgnored private var pendingTitles: [String:Work] = [:]
+    @ObservationIgnored private var pendingOverviews: [String:SharedAIRequest<String>] = [:]
+    @ObservationIgnored private var attemptedTitles: Set<String> = []
+    @ObservationIgnored private var platformChecked: Set<String> = []
+    @ObservationIgnored private var bookFormatChecked: Set<String> = []
+    @ObservationIgnored private var titleBatchTask: Task<Void,Never>?
+    @ObservationIgnored private var searchTask: Task<SearchResult,Error>?
     var metadataErrors: [String:String] = [:]
-    private var localizing: Set<String> = []
-    private var libraryCredentials: [String:String] = [:]
-    private var snapshots: [String:LibrarySnapshot] = [:]
+    @ObservationIgnored private var localizing: Set<String> = []
+    @ObservationIgnored private var libraryCredentials: [String:String] = [:]
+    @ObservationIgnored private var snapshots: [String:LibrarySnapshot] = [:]
     private let ai: Intelligence
     private let mediaSearch: MediaSearch
     private let api: CatalogAPI
-    private var latestTitleIdentity: [String:String] = [:]
-    private var metadataRevisions: [String:UUID] = [:]
+    @ObservationIgnored private var latestTitleIdentity: [String:String] = [:]
+    @ObservationIgnored private var metadataRevisions: [String:UUID] = [:]
     private func fingerprint(_ token:String) -> String { SHA256.hash(data:Data(token.utf8)).map { String(format:"%02x",$0) }.joined() }
     var busy = false
     var message: String?
@@ -1234,7 +1294,32 @@ enum CloudChangeTrigger { case immediate, afterAssociationQuietPeriod }
     var refreshSource: Catalog?
     var platformDiscovery: Set<Catalog> = []
     var browsingRequests: Set<UUID> = []
-    var browseCache: [String: (works:[Work], terms:[String], notices:[String], more:Bool, page:Int)] = [:]
+    private static let maxBrowseCacheEntries = 32
+    @ObservationIgnored private var browseCacheOrder: [String] = []
+    @ObservationIgnored private var trimmingBrowseCache = false
+    var browseCache: [String: (works:[Work], terms:[String], notices:[String], more:Bool, page:Int)] = [:] {
+        didSet {
+            guard !trimmingBrowseCache else { return }
+            let currentKeys = Set(browseCache.keys)
+            browseCacheOrder.removeAll { !currentKeys.contains($0) }
+            for key in browseCache.keys where !oldValue.keys.contains(key) {
+                browseCacheOrder.append(key)
+            }
+            if browseCache.count > Self.maxBrowseCacheEntries {
+                var trimmed = browseCache
+                while trimmed.count > Self.maxBrowseCacheEntries, !browseCacheOrder.isEmpty {
+                    let evicted = browseCacheOrder.removeFirst()
+                    trimmed.removeValue(forKey: evicted)
+                }
+                while trimmed.count > Self.maxBrowseCacheEntries, let evicted = trimmed.keys.first {
+                    trimmed.removeValue(forKey: evicted)
+                }
+                trimmingBrowseCache = true
+                defer { trimmingBrowseCache = false }
+                browseCache = trimmed
+            }
+        }
+    }
     var wantsSearchFocus = false
     private var generation = UUID()
     private var dataRevision = UUID()
@@ -1282,6 +1367,11 @@ enum CloudChangeTrigger { case immediate, afterAssociationQuietPeriod }
             }
         } catch { storageError = error; message = "资料库读取失败，原始数据已保留：\(error.localizedDescription)" }
         committedBackup = backup
+        recordsRevision = backup.recordsRevision
+        associationsRevision = backup.associationsRevision
+        displayRevision = backup.displayRevision
+        deliveriesRevision = backup.deliveriesRevision
+        refreshDeliveryIndex()
         recent = backup.history?.map { ($0.work,$0.episode,$0.season,$0.event) } ?? []
         historyCredential = try? self.api.credentialChecked("trakt.token")
         recommendations = backup.recommendations ?? [:]
@@ -1365,8 +1455,57 @@ enum CloudChangeTrigger { case immediate, afterAssociationQuietPeriod }
     func importApplicationDataAsync(_ data:Data,password:String = "",defaults:UserDefaults = .standard,
                                     readCredential:(String) throws -> String = Credentials.readChecked,
                                     writeCredential:([String:String]) throws -> Void = Credentials.writeValues) async throws {
-        let prepared = try await Task.detached(priority:.userInitiated) { try LibraryArchive.prepare(data,password:password) }.value
-        try importApplicationData(data,defaults:defaults,readCredential:readCredential,writeCredential:writeCredential,prepared:prepared)
+        guard !syncing else { throw APIError.message("请等待当前同步完成后再导入") }
+        let input = try await Task.detached(priority:.userInitiated) { try LibraryArchive.prepare(data,password:password) }.value
+        guard !syncing else { throw APIError.message("请等待当前同步完成后再导入") }
+        let archive = input.archive
+        try api.diagnostics.validateArchive(archive.diagnostics)
+        let importedBackup = archive.backup
+        if let storageError { throw storageError }
+        let db = try persistence.requiredDatabase()
+        let credentialNames = Credentials.names + LibraryImportRecovery.cloudCredentialNames.filter { archive.credentials[$0]?.isEmpty == false || ($0 != "cloud.libraryKey" && archive.preferences["cloud.configuration"] != nil) }
+        let previousCredentials = Dictionary(uniqueKeysWithValues:try credentialNames.map { ($0,try readCredential($0)) })
+        if let library = archive.preferences["cloud.encryptedLibrary"] {
+            guard UUID(uuidString:library) != nil, archive.credentials["cloud.libraryKey"]?.isEmpty == false else {
+                throw APIError.message("备份中的云同步密钥无效")
+            }
+            if let current = try await persistence.perform({ try db.state("cloud.encryptedLibrary") }), current != library {
+                throw APIError.message("备份属于另一个云资料库，请先重置本机再导入")
+            }
+        }
+        let oldDiagnostics = try api.diagnostics.archiveData()
+        let writer = persistence
+        let (oldCommitted,oldExpected) = try await writer.perform { (writer.committed,writer.expected) }
+        let importDirectory = file.deletingLastPathComponent()
+        let importID = try LibraryImportRecovery.prepare(directory:importDirectory,credentials:previousCredentials,diagnostics:oldDiagnostics,preferences:archive.preferences,write:writeCredential)
+        do {
+            try writeCredential(Dictionary(uniqueKeysWithValues:credentialNames.map { ($0,archive.credentials[$0] ?? "") }))
+            try await api.diagnostics.restoreArchiveAsync(archive.diagnostics)
+            try await writer.perform {
+                try db.transaction {
+                    let generation = try db.state("library.generation") ?? "0"
+                    guard Data(generation.utf8) == oldExpected else { throw APIError.message("资料库已被其他窗口修改，请重新打开后导入") }
+                    try db.saveBackup(importedBackup,previous:oldCommitted)
+                    try db.saveSnapshots(archive.snapshots)
+                    if let journal = archive.cloudJournal {
+                        try journal.restore(db)
+                        try db.removeRetiredDrafts()
+                    }
+                    if let library = archive.preferences["cloud.encryptedLibrary"] {
+                        try db.setState("cloud.encryptedLibrary",library)
+                    }
+                    try db.setState("import.committed",importID)
+                    try db.setState("library.generation",String((Int64(generation) ?? 0)+1))
+                }
+                writer.committed = importedBackup
+                writer.expected = Data(String((Int64(String(decoding:oldExpected ?? Data(),as:UTF8.self)) ?? 0)+1).utf8)
+            }
+        } catch {
+            do { try LibraryImportRecovery.recover(directory:importDirectory,database:db,diagnostics:api.diagnostics,defaults:defaults,read:readCredential,write:writeCredential) }
+            catch { storageError = APIError.message("导入恢复未完成：" + error.localizedDescription); throw storageError! }
+            throw error
+        }
+        try finishImportedArchive(archive,importedBackup:importedBackup,importDirectory:importDirectory,db:db,defaults:defaults,readCredential:readCredential,writeCredential:writeCredential)
     }
     func importApplicationData(_ data:Data, password:String = "", defaults:UserDefaults = .standard, readCredential:(String) throws -> String = Credentials.readChecked, writeCredential:([String:String]) throws -> Void = Credentials.writeValues, prepared:PreparedApplicationImport? = nil) throws {
         guard !syncing else { throw APIError.message("请等待当前同步完成后再导入") }
@@ -1418,6 +1557,11 @@ enum CloudChangeTrigger { case immediate, afterAssociationQuietPeriod }
             catch { storageError = APIError.message("导入恢复未完成：" + error.localizedDescription); throw storageError! }
             throw error
         }
+        try finishImportedArchive(archive,importedBackup:importedBackup,importDirectory:importDirectory,db:db,defaults:defaults,readCredential:readCredential,writeCredential:writeCredential)
+    }
+    private func finishImportedArchive(_ archive:ApplicationArchive,importedBackup:Backup,importDirectory:URL,db:LibraryDatabase,
+                                       defaults:UserDefaults,readCredential:(String) throws -> String,
+                                       writeCredential:([String:String]) throws -> Void) throws {
         dataRevision = UUID()
         titleBatchTask?.cancel(); titleBatchTask = nil; pendingTitles = [:]
         pendingOverviews.values.forEach { $0.cancel() }; pendingOverviews = [:]
@@ -1611,7 +1755,7 @@ enum CloudChangeTrigger { case immediate, afterAssociationQuietPeriod }
         } catch { }
     }
     var libraryListRevision: [UUID] {
-        [backup.recordsRevision, backup.displayRevision, platformLibraryRevision]
+        [recordsRevision, displayRevision, platformLibraryRevision]
     }
 
     func filteredWorks(media:String,bookFilter:BookFilter,status:String,matching:String,query:String,sort:LibrarySort) async -> [Work] {
@@ -1906,7 +2050,7 @@ enum CloudChangeTrigger { case immediate, afterAssociationQuietPeriod }
         return true
     }
     var localizations: LocalizationArchive {
-        get { backup.localizations ?? LocalizationArchive() }
+        get { _ = displayRevision; return backup.localizations ?? LocalizationArchive() }
         set { backup.localizations = newValue }
     }
     func titleTranslation(_ work: Work) -> LocalizedText? {
@@ -1918,6 +2062,7 @@ enum CloudChangeTrigger { case immediate, afterAssociationQuietPeriod }
         return entry
     }
     func display(_ work: Work) -> Work {
+        _ = displayRevision
         var result = work
         if result.format == nil { result.format = backup.bookFormats?[work.id] ?? platformRecord(for:work.id)?.work.format }
         if let entry = titleTranslation(work) { result.title = entry.text }
@@ -2041,7 +2186,29 @@ enum CloudChangeTrigger { case immediate, afterAssociationQuietPeriod }
             }
         } catch { bookFormatChecked.remove(work.id); throw error }
     }
-    func localize(_ work: Work) async {
+    func needsCardLocalization(_ work: Work) -> Bool {
+        if work.kind == .manga {
+            if [.bangumi,.mal].contains(work.source) {
+                if let format = Work.normalizedBookFormat(work.format) {
+                    if backup.bookFormats?[work.id] != format { return true }
+                } else if display(work).bookMatchType == nil && !bookFormatChecked.contains(work.id) {
+                    return true
+                }
+            } else if work.source == .anilist {
+                if let format = work.format {
+                    if backup.bookFormats?[work.id] != format { return true }
+                } else if display(work).format == nil && !bookFormatChecked.contains(work.id) {
+                    return true
+                }
+            }
+        }
+        if work.source == .trakt, titleTranslation(work) == nil, !MediaLanguage.isChinese(work.title) {
+            let key = work.id + MediaLanguage.titleIdentity(work)
+            if !platformChecked.contains(key) && !localizing.contains(key) { return true }
+        }
+        return false
+    }
+    func localize(_ work: Work, includeAITitle: Bool = true) async {
         let dataRevision = self.dataRevision
         let revision = metadataRevisions[work.id]
         do { try await resolveExternalBookFormat(work) }
@@ -2084,7 +2251,7 @@ enum CloudChangeTrigger { case immediate, afterAssociationQuietPeriod }
             catch { metadataErrors[work.id] = error.localizedDescription }
         }
         guard self.dataRevision == dataRevision, metadataRevisions[work.id] == revision else { return }
-        queueTitle(work)
+        if includeAITitle { queueTitle(work) }
     }
     func queueTitle(_ work:Work, retry:Bool = false) {
         let key = work.id + MediaLanguage.titleIdentity(work)
@@ -2360,9 +2527,6 @@ enum CloudChangeTrigger { case immediate, afterAssociationQuietPeriod }
         if !failed.isEmpty { message = "已保存在本机；\(failed.count) 项平台同步未完成，请在同步记录中重试。" }
         return message == nil
     }
-    var deliveryErrorCount: Int {
-        backup.deliveries.filter { $0.isError && backup.acknowledgedDeliveryErrors?[$0.id.uuidString] != $0.state }.count
-    }
     func clearDeliveryErrorCount() async {
         backup.acknowledgedDeliveryErrors = Dictionary(uniqueKeysWithValues:backup.deliveries.filter(\.isError).map { ($0.id.uuidString,$0.state) })
         await persistAsync()
@@ -2508,20 +2672,34 @@ struct ProviderFilters: Equatable {
 
 extension TrackingStore {
     func cachePlatformRating(_ fresh:Work, for primary:Work) async {
-        if var saved = libraryRecord(for:primary), saved.platformRatingEntries().contains(where:{ $0.id == fresh.id }) {
-            saved.applyPlatformRating(fresh)
+        await cachePlatformRatings([fresh],for:primary)
+    }
+    func cachePlatformRatings(_ updates:[Work], for primary:Work) async {
+        guard !updates.isEmpty else { return }
+        if var saved = libraryRecord(for:primary) {
+            let original = saved
+            var matched = false
+            for fresh in updates where saved.platformRatingEntries().contains(where:{ $0.id == fresh.id }) {
+                saved.applyPlatformRating(fresh)
+                matched = true
+            }
+            guard matched, saved != original else { return }
             setLibraryRecord(saved,for:saved.id)
             await persistAsync()
         } else if var association = backup.associations?[primary.id] {
+            let original = association
             // Browsing a linked work must not admit it to the library.
-            for key in Array(association.links.keys) where association.links[key]?.id == fresh.id {
-                association.links[key]?.rating = fresh.publicRating
-                association.links[key]?.url = fresh.catalogURL?.absoluteString ?? ""
+            for fresh in updates {
+                for key in Array(association.links.keys) where association.links[key]?.id == fresh.id {
+                    association.links[key]?.rating = fresh.publicRating
+                    association.links[key]?.url = fresh.catalogURL?.absoluteString ?? ""
+                }
+                for index in association.platformLinks?.indices ?? 0..<0 where association.platformLinks?[index].id == fresh.id {
+                    association.platformLinks?[index].target.rating = fresh.publicRating
+                    association.platformLinks?[index].target.url = fresh.catalogURL?.absoluteString ?? ""
+                }
             }
-            for index in association.platformLinks?.indices ?? 0..<0 where association.platformLinks?[index].id == fresh.id {
-                association.platformLinks?[index].target.rating = fresh.publicRating
-                association.platformLinks?[index].target.url = fresh.catalogURL?.absoluteString ?? ""
-            }
+            guard association != original else { return }
             backup.associations?[primary.id] = association
             await persistAsync()
         }

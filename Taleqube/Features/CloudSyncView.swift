@@ -34,6 +34,9 @@ struct CloudSyncView:View {
                         if let date = sync.lastSuccess { Text("上次同步 " + date.formatted()).font(.footnote).foregroundStyle(.secondary) }
                     }
                 }
+                if let error = sync.error, !error.isEmpty {
+                    TQBanner(kind:.warning,message:error)
+                }
                 if sync.configuration.enabled {
                     HStack {
                         Button("立即同步") { Task { await sync.synchronize() } }
@@ -240,6 +243,7 @@ struct CloudSyncView:View {
                         .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { showConnection = false } } }
                         .sheet(isPresented:$showImport) { importSheet }
                 }
+                .frame(idealWidth:620,idealHeight:720).presentationSizing(.fitted).presentationDetents([.large])
             }
             .task {
                 let result = await Task.detached(priority:.utility) { (Credentials.read("cloud.access"),Credentials.read("cloud.secret")) }.value
@@ -263,6 +267,7 @@ struct CloudSyncView:View {
                             ToolbarItem(placement:.confirmationAction) { Button("加入") { joinEncryption() }.disabled(recoveryCode.isEmpty || busy || sync.running) }
                         }
                 }
+                .frame(idealWidth:520,idealHeight:360).presentationSizing(.fitted)
             }
     }
 
@@ -282,6 +287,7 @@ struct CloudSyncView:View {
                     }
                 }
         }
+        .frame(idealWidth:520,idealHeight:360).presentationSizing(.fitted)
     }
 
     private func keyField(_ name:String,text:Binding<String>,revealed:Binding<Bool>) -> some View {

@@ -22,62 +22,103 @@ enum MediaLanguage {
         cache.totalCostLimit = 8 * 1_048_576
         return cache
     }()
+    private static let entityPattern = try! NSRegularExpression(pattern:"&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);")
+    private static let entities = ["amp":"&","lt":"<","gt":">","quot":"\"","apos":"'","nbsp":" ","hellip":"…","mdash":"—","ndash":"–","lsquo":"‘","rsquo":"’","ldquo":"“","rdquo":"”","bull":"•","copy":"©","reg":"®","trade":"™","ensp":" ","emsp":" ","thinsp":" "]
+    private static let stripTagPatterns: [NSRegularExpression] = ["script","style","iframe","object"].map {
+        try! NSRegularExpression(pattern:"(?is)<" + $0 + "\\b[^>]*>.*?</" + $0 + "\\s*>")
+    }
+    private static let htmlCommentPattern = try! NSRegularExpression(pattern:"(?s)<!--.*?-->")
+    private static let blockBreakPattern = try! NSRegularExpression(pattern:"(?i)<br\\s*/?>|</(?:p|div|li|h[1-6])\\s*>")
+    private static let listItemPattern = try! NSRegularExpression(pattern:"(?i)<li(?:\\s[^>]*)?>")
+    private static let anyTagPattern = try! NSRegularExpression(pattern:"</?[A-Za-z][^>]*>")
+    private static let bbcodeImgPattern = try! NSRegularExpression(pattern:"(?is)\\[img\\b[^\\]]*\\].*?\\[/img\\]")
+    private static let bbcodeTagPattern = try! NSRegularExpression(pattern:"(?i)\\[/?(?:b|i|u|s|spoiler|center|quote|code|size|color|url)(?:=[^\\]]*)?\\]")
+    private static let fencedFencePattern = try! NSRegularExpression(pattern:"(?m)^[ \\t]*```[A-Za-z0-9_-]*[ \\t]*$")
+    private static let inlineCodePattern = try! NSRegularExpression(pattern:"`([^`\\n]+)`")
+    private static let markdownImagePattern = try! NSRegularExpression(pattern:"!\\[([^\\]]*)\\]\\([^)\\s]+\\)")
+    private static let markdownLinkPattern = try! NSRegularExpression(pattern:"\\[([^\\]]+)\\]\\((?:https?://|/)[^)\\s]+\\)")
+    private static let horizontalRulePattern = try! NSRegularExpression(pattern:"(?m)^[ \\t]*(?:[-*_][ \\t]*){3,}$")
+    private static let headingPattern = try! NSRegularExpression(pattern:"(?m)^[ \\t]*#{1,6}[ \\t]+")
+    private static let blockquotePattern = try! NSRegularExpression(pattern:"(?m)^[ \\t]*>[ \\t]?")
+    private static let bulletListPattern = try! NSRegularExpression(pattern:"(?m)^[ \\t]*[-*+][ \\t]+")
+    private static let strongStrikePattern = try! NSRegularExpression(pattern:"(\\*\\*|__|~~)([^\\n]+?)\\1")
+    private static let italicUnderscorePattern = try! NSRegularExpression(pattern:"(?<![A-Za-z0-9_])_([^_\\n]+)_(?![A-Za-z0-9_])")
+    private static let italicAsteriskPattern = try! NSRegularExpression(pattern:"(?<![A-Za-z0-9*])\\*([^*\\n]+)\\*(?![A-Za-z0-9*])")
+    private static let leftoverEmphasisPattern = try! NSRegularExpression(pattern:"_{2,}|\\*{2,}")
+    private static let horizontalSpacePattern = try! NSRegularExpression(pattern:"[\\t ]+")
+    private static let newlineSpacePattern = try! NSRegularExpression(pattern:"[ \\t]+\\n|\\n[ \\t]+")
+    private static let extraNewlinePattern = try! NSRegularExpression(pattern:"\\n{3,}")
+    private static let markupScalars = CharacterSet(charactersIn:"&<>[*_~`#>-\t\n\r")
     static let batchSize = 12
     static let titleLimit = 120
+    private static func replace(_ regex:NSRegularExpression,in text:inout String,with template:String) {
+        text = regex.stringByReplacingMatches(in:text,range:NSRange(text.startIndex...,in:text),withTemplate:template)
+    }
     static func plainText(_ html:String) -> String {
+        if html.isEmpty { return "" }
+        if html.rangeOfCharacter(from:markupScalars) == nil && !html.contains("  ") {
+            return html.trimmingCharacters(in:.whitespacesAndNewlines)
+        }
         if let cached = plainTextCache.object(forKey:html as NSString) { return cached as String }
         var text = html
-        let entities = ["amp":"&","lt":"<","gt":">","quot":"\"","apos":"'","nbsp":" ","hellip":"…","mdash":"—","ndash":"–","lsquo":"‘","rsquo":"’","ldquo":"“","rdquo":"”","bull":"•","copy":"©","reg":"®","trade":"™","ensp":" ","emsp":" ","thinsp":" "]
-        for _ in 0..<2 {
-            guard let pattern = try? NSRegularExpression(pattern:"&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);") else { break }
-            for match in pattern.matches(in:text,range:NSRange(text.startIndex...,in:text)).reversed() {
-                guard let range = Range(match.range,in:text), let tokenRange = Range(match.range(at:1),in:text) else { continue }
-                let token = String(text[tokenRange]); var replacement = entities[token]
-                if token.hasPrefix("#x"), let value = UInt32(token.dropFirst(2),radix:16), let scalar = UnicodeScalar(value) { replacement = String(scalar) }
-                else if token.hasPrefix("#"), let value = UInt32(token.dropFirst()), let scalar = UnicodeScalar(value) { replacement = String(scalar) }
-                if let replacement { text.replaceSubrange(range,with:replacement) }
+        if text.contains("&") {
+            for _ in 0..<2 {
+                let matches = entityPattern.matches(in:text,range:NSRange(text.startIndex...,in:text))
+                guard !matches.isEmpty else { break }
+                for match in matches.reversed() {
+                    guard let range = Range(match.range,in:text), let tokenRange = Range(match.range(at:1),in:text) else { continue }
+                    let token = String(text[tokenRange]); var replacement = entities[token]
+                    if token.hasPrefix("#x"), let value = UInt32(token.dropFirst(2),radix:16), let scalar = UnicodeScalar(value) { replacement = String(scalar) }
+                    else if token.hasPrefix("#"), let value = UInt32(token.dropFirst()), let scalar = UnicodeScalar(value) { replacement = String(scalar) }
+                    if let replacement { text.replaceSubrange(range,with:replacement) }
+                }
             }
         }
-        for tag in ["script","style","iframe","object"] {
-            text = text.replacingOccurrences(of:"(?is)<" + tag + "\\b[^>]*>.*?</" + tag + "\\s*>",with:"",options:.regularExpression)
+        if text.contains("<") {
+            for regex in stripTagPatterns { replace(regex,in:&text,with:"") }
+            replace(htmlCommentPattern,in:&text,with:"")
+            replace(blockBreakPattern,in:&text,with:"\n")
+            replace(listItemPattern,in:&text,with:"• ")
+            replace(anyTagPattern,in:&text,with:"")
         }
-        text = text.replacingOccurrences(of:"(?s)<!--.*?-->",with:"",options:.regularExpression)
-        text = text.replacingOccurrences(of:"(?i)<br\\s*/?>|</(?:p|div|li|h[1-6])\\s*>",with:"\n",options:.regularExpression)
-        text = text.replacingOccurrences(of:"(?i)<li(?:\\s[^>]*)?>",with:"• ",options:.regularExpression)
-        text = text.replacingOccurrences(of:"</?[A-Za-z][^>]*>",with:"",options:.regularExpression)
         // Strip BBCode, AniList spoiler markers, and Markdown syntax not rendered by plain Text views.
-        text = text.replacingOccurrences(of:"(?is)\\[img\\b[^\\]]*\\].*?\\[/img\\]",with:"",options:.regularExpression)
-        text = text.replacingOccurrences(of:"(?i)\\[/?(?:b|i|u|s|spoiler|center|quote|code|size|color|url)(?:=[^\\]]*)?\\]",with:"",options:.regularExpression)
-        text = text.replacingOccurrences(of:"~!",with:"").replacingOccurrences(of:"!~",with:"")
-        text = text.replacingOccurrences(of:"(?m)^[ \\t]*```[A-Za-z0-9_-]*[ \\t]*$",with:"",options:.regularExpression)
-        text = text.replacingOccurrences(of:"`([^`\\n]+)`",with:"$1",options:.regularExpression)
-        text = text.replacingOccurrences(of:"!\\[([^\\]]*)\\]\\([^)\\s]+\\)",with:"$1",options:.regularExpression)
-        text = text.replacingOccurrences(of:"\\[([^\\]]+)\\]\\((?:https?://|/)[^)\\s]+\\)",with:"$1",options:.regularExpression)
-        text = text.replacingOccurrences(of:"(?m)^[ \\t]*(?:[-*_][ \\t]*){3,}$",with:"",options:.regularExpression)
-        text = text.replacingOccurrences(of:"(?m)^[ \\t]*#{1,6}[ \\t]+",with:"",options:.regularExpression)
-        text = text.replacingOccurrences(of:"(?m)^[ \\t]*>[ \\t]?",with:"",options:.regularExpression)
-        text = text.replacingOccurrences(of:"(?m)^[ \\t]*[-*+][ \\t]+",with:"• ",options:.regularExpression)
-        for _ in 0..<2 {
-            text = text.replacingOccurrences(of:"(\\*\\*|__|~~)([^\\n]+?)\\1",with:"$2",options:.regularExpression)
-            text = text.replacingOccurrences(of:"(?<![A-Za-z0-9_])_([^_\\n]+)_(?![A-Za-z0-9_])",with:"$1",options:.regularExpression)
-            text = text.replacingOccurrences(of:"(?<![A-Za-z0-9*])\\*([^*\\n]+)\\*(?![A-Za-z0-9*])",with:"$1",options:.regularExpression)
+        if text.contains("[") {
+            replace(bbcodeImgPattern,in:&text,with:"")
+            replace(bbcodeTagPattern,in:&text,with:"")
+            replace(markdownImagePattern,in:&text,with:"$1")
+            replace(markdownLinkPattern,in:&text,with:"$1")
         }
-        text = text.replacingOccurrences(of:"_{2,}|\\*{2,}",with:"",options:.regularExpression)
-        text = text.replacingOccurrences(of:"[\\t ]+",with:" ",options:.regularExpression)
-        text = text.replacingOccurrences(of:"[ \\t]+\\n|\\n[ \\t]+",with:"\n",options:.regularExpression)
-        text = text.replacingOccurrences(of:"\\n{3,}",with:"\n\n",options:.regularExpression)
+        if text.contains("~") {
+            text = text.replacingOccurrences(of:"~!",with:"").replacingOccurrences(of:"!~",with:"")
+        }
+        if text.contains("`") {
+            replace(fencedFencePattern,in:&text,with:"")
+            replace(inlineCodePattern,in:&text,with:"$1")
+        }
+        replace(horizontalRulePattern,in:&text,with:"")
+        if text.contains("#") { replace(headingPattern,in:&text,with:"") }
+        if text.contains(">") { replace(blockquotePattern,in:&text,with:"") }
+        replace(bulletListPattern,in:&text,with:"• ")
+        if text.contains("*") || text.contains("_") || text.contains("~") {
+            for _ in 0..<2 {
+                replace(strongStrikePattern,in:&text,with:"$2")
+                replace(italicUnderscorePattern,in:&text,with:"$1")
+                replace(italicAsteriskPattern,in:&text,with:"$1")
+            }
+            replace(leftoverEmphasisPattern,in:&text,with:"")
+        }
+        replace(horizontalSpacePattern,in:&text,with:" ")
+        replace(newlineSpacePattern,in:&text,with:"\n")
+        replace(extraNewlinePattern,in:&text,with:"\n\n")
         let cleaned = text.trimmingCharacters(in:.whitespacesAndNewlines)
         plainTextCache.setObject(cleaned as NSString,forKey:html as NSString,cost:(html.utf16.count + cleaned.utf16.count) * 2)
         return cleaned
     }
     static func titleIdentity(_ work: Work) -> String { work.title + "\u{1f}" + work.original }
     static func isChinese(_ text: String) -> Bool {
-        // Kana prevents Japanese mixed-script text from being mistaken for Chinese.
-        let values = text.unicodeScalars.map(\.value)
-        let han = values.contains { (0x3400...0x4DBF).contains($0) || (0x4E00...0x9FFF).contains($0) || (0xF900...0xFAFF).contains($0) || (0x20000...0x323AF).contains($0) }
-        let kana = values.contains { (0x3040...0x30FF).contains($0) || (0x31F0...0x31FF).contains($0) || (0xFF66...0xFF9D).contains($0) }
-        let hangul = values.contains { (0xAC00...0xD7AF).contains($0) || (0x1100...0x11FF).contains($0) || (0x3130...0x318F).contains($0) }
-        return han && !kana && !hangul
+        // Require at least one Han character and confirm local language filtering treats it as Chinese
+        // (rejecting Kana, Hangul, Japanese-specific Shinjitai/Kokuji kanji, and foreign-dominant mixed text).
+        TranslationLocalFilter.containsHan(text) && !TranslationLocalFilter.shouldTranslateToChinese(text)
     }
     static func isLocalizedTitle(_ text:String) -> Bool {
         if isChinese(text) { return true }
@@ -379,7 +420,7 @@ extension MediaSearch {
                 if let match = try await intelligence.match(identity,candidates:candidates,researchEvidence:bookEvidence,finalReview:finalReview,round:pass + 1,allowNoEntry:allowNoEntry,targetPlatform:platform,searchHistory:searchHistory) { return match }
             }
             guard !finalReview else { break }
-            guard intelligence.available else { throw APIError.message("请先配置 DeepSeek 或 OpenAI 匹配模型密钥") }
+            guard intelligence.available else { throw APIError.message("请先配置 DeepSeek 匹配模型密钥") }
             do {
                 if intelligence.hasDeepSeek {
                     update("AI 搜索：联网查找 \(platform.title) 的作品身份与别名")
