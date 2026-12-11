@@ -232,6 +232,11 @@ actor PosterCache {
         try await loadData(for:address,owner:owner,retention:retention,validateDisk:true).data
     }
     private func loadData(for address:String,owner:String?,retention:ArtworkRetention,validateDisk:Bool) async throws -> (data:Data,fromDisk:Bool) {
+        #if targetEnvironment(simulator) || DEBUG
+        if DemoPreview.isActive, let local = DemoPreview.imageData(for:address) {
+            return (local,true)
+        }
+        #endif
         registerOwner(owner,address:address)
         try Task.checkCancellation()
         do { try register(address,retention:retention); try trim() }

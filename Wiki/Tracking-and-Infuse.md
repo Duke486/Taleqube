@@ -23,4 +23,4 @@
 3. 点击作品标题旁、季卡片、集封面或集详情的 Infuse 入口。
 4. Taleqube 打开 Infuse 对应电影、季或剧集的详情页，再在 Infuse 中选择观看。
 
-跳转不追加自动播放参数，也不修改 Taleqube 本机观看状态。Infuse 中需有可用媒体；Taleqube 不提供影片文件。
+跳转不追加自动播放参数，也不修改 Taleqube 本机观看状态。Infuse 中需有可用媒体；Taleqube 不提供影片文件，与 Infuse（Firecore）无官方合作或背书关系。

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct CloudSyncView:View {
     @State private var sync = CloudSync.shared
@@ -55,8 +56,8 @@ struct CloudSyncView:View {
                         do {
                             guard let key = try CloudKeyStore.load() else { throw S3Failure.message("本机没有恢复码") }
                             let value = S3SettingsTransfer(configuration:sync.configuration,access:try Credentials.readChecked("cloud.access"),secret:try Credentials.readChecked("cloud.secret"),recovery:try key.encoded())
-                            UIPasteboard.general.string = try value.encoded()
-                            message = "已复制同步加入码，含连接和解密密钥"
+                            copySecretToPasteboard(try value.encoded())
+                            message = "已复制同步加入码（仅限本机剪贴板，2 分钟后自动清除）"
                         } catch { message = error.localizedDescription }
                     }.disabled(sync.running || busy)
                 }
@@ -163,8 +164,8 @@ struct CloudSyncView:View {
                                 Task {
                                     do {
                                         let text = try await Task.detached(priority:.utility) { try value.encoded() }.value
-                                        UIPasteboard.general.string = text
-                                        message = "已复制 Base64 设置，含可读取的访问密钥"
+                                        copySecretToPasteboard(text)
+                                        message = "已复制 Base64 设置（仅限本机剪贴板，2 分钟后自动清除）"
                                     } catch { message = error.localizedDescription }
                                 }
                             }.disabled(!loaded)
@@ -197,8 +198,8 @@ struct CloudSyncView:View {
                                 Button("复制资料库恢复码") {
                                     do {
                                         guard let material = try CloudKeyStore.load() else { throw S3Failure.message("本机没有加密资料库恢复码") }
-                                        UIPasteboard.general.string = try material.encoded()
-                                        message = "已复制恢复码；其他设备需要此恢复码才能解密资料库"
+                                        copySecretToPasteboard(try material.encoded())
+                                        message = "已复制恢复码（仅限本机剪贴板，2 分钟后自动清除）"
                                     } catch { message = error.localizedDescription }
                                 }.disabled(sync.running || busy)
                                 Button {
@@ -216,7 +217,10 @@ struct CloudSyncView:View {
                                 if revealRecovery {
                                     HStack {
                                         Text(recoveryPreview).font(.caption.monospaced()).textSelection(.enabled)
-                                        Button { UIPasteboard.general.string = recoveryPreview } label: {
+                                        Button {
+                                            copySecretToPasteboard(recoveryPreview)
+                                            message = "已复制恢复码（仅限本机剪贴板，2 分钟后自动清除）"
+                                        } label: {
                                             Image(systemName:"doc.on.doc").frame(width:36,height:36).contentShape(.rect)
                                         }.buttonStyle(.borderless).accessibilityLabel("复制资料库恢复码")
                                     }
@@ -329,6 +333,13 @@ struct CloudSyncView:View {
                 message = sync.error ?? "已加入加密资料库"
             } catch { recoveryError = error.localizedDescription }
         }
+    }
+
+    private func copySecretToPasteboard(_ value:String) {
+        UIPasteboard.general.setItems([[UTType.plainText.identifier:value]],options:[
+            .localOnly:true,
+            .expirationDate:Date().addingTimeInterval(120)
+        ])
     }
 
     private func importSettings() {

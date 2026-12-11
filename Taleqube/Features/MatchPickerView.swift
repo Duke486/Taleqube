@@ -128,7 +128,7 @@ struct MatchPickerView: View {
                 if let chosen, !allowsMultiple {
                     Section("已选择") {
                         Text(chosen.title).font(.headline)
-                        if let url = URL(string:chosen.url) { Link("查看平台详情",destination:url) }
+                        if let url = URL(string:chosen.url), ["http","https"].contains(url.scheme?.lowercased()) { Link("查看平台详情",destination:url) }
                     }
                 }
             }

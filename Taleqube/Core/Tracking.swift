@@ -530,7 +530,7 @@ private struct ParsedJSON: @unchecked Sendable {
         try Task.checkCancellation()
         guard let url = URL(string:address) else { throw APIError.message("地址无效") }
         var r = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData); r.httpMethod = method; r.timeoutInterval = timeout
-        r.setValue("Taleqube/2.0 (personal tracking client)", forHTTPHeaderField:"User-Agent")
+        r.setValue("Taleqube/1.2.0 (https://github.com/Duke486/Taleqube)", forHTTPHeaderField:"User-Agent")
         for (k,v) in headers { r.setValue(v, forHTTPHeaderField:k) }
         if let body { r.httpBody = try JSONSerialization.data(withJSONObject:body); r.setValue("application/json", forHTTPHeaderField:"Content-Type") }
         if let form {
@@ -593,7 +593,8 @@ private struct ParsedJSON: @unchecked Sendable {
             guard kind != .manga else { return [] }
             guard !token.isEmpty else { throw APIError.message("请在连接设置中填写 TMDB 读取令牌") }
             let route = query.isEmpty ? "\(kind.rawValue)/popular" : "search/\(kind.rawValue)"
-            let root = try await request("https://api.themoviedb.org/3/\(route)?language=zh-CN&query=\(q)&page=\(page)&include_adult=true", headers:["Authorization":"Bearer \(token)"]) as? [String:Any] ?? [:]
+            let includeAdult = CatalogContentPolicy.includeExtendedCatalog ? "true" : "false"
+            let root = try await request("https://api.themoviedb.org/3/\(route)?language=zh-CN&query=\(q)&page=\(page)&include_adult=\(includeAdult)", headers:["Authorization":"Bearer \(token)"]) as? [String:Any] ?? [:]
             return (root["results"] as? [[String:Any]] ?? []).map { x in
                 Work(source:source, remoteID:"\(x["id"] ?? "")", kind:kind, title:x["title"] as? String ?? x["name"] as? String ?? "", original:x["original_title"] as? String ?? x["original_name"] as? String ?? "", overview:x["overview"] as? String ?? "", image:(x["poster_path"] as? String).map { "https://image.tmdb.org/t/p/w500\($0)" } ?? "", year:String((x["release_date"] as? String ?? x["first_air_date"] as? String ?? "").prefix(4)), rating:x["vote_average"] as? Double, url:"https://www.themoviedb.org/\(kind.rawValue)/\(x["id"] ?? "")")
             }
@@ -607,7 +608,8 @@ private struct ParsedJSON: @unchecked Sendable {
             let seasonal = kind != .manga && provider.year > 0 && !provider.season.isEmpty && query.isEmpty
             let route = seasonal ? "anime/season/\(provider.year)/\(provider.season.lowercased())?sort=\(provider.sort == "bypopularity" ? "anime_num_list_users" : "anime_score")" : query.isEmpty ? "\(type)/ranking?ranking_type=\(provider.sort.isEmpty ? "all" : provider.sort)" : "\(type)?q=\(q)"
             let fields = kind == .manga ? "mean,synopsis,start_date,media_type,num_volumes,num_chapters" : "mean,synopsis,start_date,num_episodes,media_type"
-            let root = try await request("https://api.myanimelist.net/v2/\(route)&limit=20&offset=\((page-1)*20)&fields=\(fields)&nsfw=true",headers:["X-MAL-CLIENT-ID":client]) as? [String:Any] ?? [:]
+            let extendedFlag = CatalogContentPolicy.includeExtendedCatalog ? "&nsfw=true" : ""
+            let root = try await request("https://api.myanimelist.net/v2/\(route)&limit=20&offset=\((page-1)*20)&fields=\(fields)\(extendedFlag)",headers:["X-MAL-CLIENT-ID":client]) as? [String:Any] ?? [:]
             return (root["data"] as? [[String:Any]] ?? []).compactMap { row in
                 guard let x = row["node"] as? [String:Any] else { return nil }
                 return Work(source:source,remoteID:"\(x["id"] ?? "")",kind:kind,title:x["title"] as? String ?? "",overview:x["synopsis"] as? String ?? "",image:(x["main_picture"] as? [String:String])?["large"] ?? "",year:String((x["start_date"] as? String ?? "").prefix(4)),rating:x["mean"] as? Double,url:"https://myanimelist.net/\(type)/\(x["id"] ?? "")",format:kind == .manga ? Work.normalizedBookFormat(x["media_type"] as? String) : x["media_type"] as? String,episodeCount:x["num_episodes"] as? Int,volumeCount:x["num_volumes"] as? Int,chapterCount:x["num_chapters"] as? Int)
@@ -616,6 +618,7 @@ private struct ParsedJSON: @unchecked Sendable {
             let headers = token.isEmpty ? [:] : ["Authorization":"Bearer \(token)"]
             let types = kind == .manga ? [1] : provider.animationOnly ? [2] : [2,6]
             var conditions:[String:Any] = ["type":types]
+            if !CatalogContentPolicy.includeExtendedCatalog { conditions["nsfw"] = false }
             var dateRange: Range<String>?
             if provider.year > 0 {
                 let month = ["WINTER":1,"SPRING":4,"SUMMER":7,"FALL":10][provider.season] ?? 1
@@ -725,7 +728,8 @@ private struct ParsedJSON: @unchecked Sendable {
         guard !token.isEmpty else { throw APIError.message("请在设置中填写 TMDB 读取令牌") }
         let searching = !query.isEmpty
         var parts = URLComponents(string:"https://api.themoviedb.org/3/\(searching ? "search" : "discover")/\(kind.rawValue)")!
-        parts.queryItems = [URLQueryItem(name:"language",value:"zh-CN"),URLQueryItem(name:"page",value:String(page)),URLQueryItem(name:"include_adult",value:"true")]
+        let includeAdult = CatalogContentPolicy.includeExtendedCatalog ? "true" : "false"
+        parts.queryItems = [URLQueryItem(name:"language",value:"zh-CN"),URLQueryItem(name:"page",value:String(page)),URLQueryItem(name:"include_adult",value:includeAdult)]
         if searching {
             parts.queryItems?.append(URLQueryItem(name:"query",value:query))
             if filters.year > 0 { parts.queryItems?.append(URLQueryItem(name:kind == .movie ? "primary_release_year" : "first_air_date_year",value:String(filters.year))) }

@@ -54,6 +54,12 @@
 		CB2026110400000000000004 = {isa = PBXBuildFile; fileRef = CA2026110400000000000004; };
 		FB2026120300000000000001 /* Taleqube/Core/TranslationEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA2026120300000000000001 /* Taleqube/Core/TranslationEngine.swift */; };
 		FB2026120300000000000002 /* Taleqube/DesignSystem/TQTranslationReveal.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA2026120300000000000002 /* Taleqube/DesignSystem/TQTranslationReveal.swift */; };
+		FC2026121100000000000001 /* Taleqube/Resources/PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = FD2026121100000000000001 /* Taleqube/Resources/PrivacyInfo.xcprivacy */; };
+		FC2026121100000000000002 /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = FD2026121100000000000002 /* LICENSE */; };
+		FC2026121100000000000003 /* NOTICE in Resources */ = {isa = PBXBuildFile; fileRef = FD2026121100000000000003 /* NOTICE */; };
+		FC2026121100000000000004 /* THIRD_PARTY_NOTICES.md in Resources */ = {isa = PBXBuildFile; fileRef = FD2026121100000000000004 /* THIRD_PARTY_NOTICES.md */; };
+		FC2026121100000000000005 /* PRIVACY.md in Resources */ = {isa = PBXBuildFile; fileRef = FD2026121100000000000005 /* PRIVACY.md */; };
+		FC2026121100000000000006 /* Taleqube/App/DemoPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD2026121100000000000006 /* Taleqube/App/DemoPreview.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -116,6 +122,12 @@
 		CA2026110400000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/Features/CloudSyncView.swift; sourceTree = SOURCE_ROOT; };
 		FA2026120300000000000001 /* Taleqube/Core/TranslationEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/Core/TranslationEngine.swift; sourceTree = "<group>"; };
 		FA2026120300000000000002 /* Taleqube/DesignSystem/TQTranslationReveal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/DesignSystem/TQTranslationReveal.swift; sourceTree = "<group>"; };
+		FD2026121100000000000001 /* Taleqube/Resources/PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = Taleqube/Resources/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		FD2026121100000000000002 /* LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; path = LICENSE; sourceTree = "<group>"; };
+		FD2026121100000000000003 /* NOTICE */ = {isa = PBXFileReference; lastKnownFileType = text; path = NOTICE; sourceTree = "<group>"; };
+		FD2026121100000000000004 /* THIRD_PARTY_NOTICES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = THIRD_PARTY_NOTICES.md; sourceTree = "<group>"; };
+		FD2026121100000000000005 /* PRIVACY.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = PRIVACY.md; sourceTree = "<group>"; };
+		FD2026121100000000000006 /* Taleqube/App/DemoPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taleqube/App/DemoPreview.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -154,6 +166,12 @@
 				AA0000000000000000000007 /* Taleqube/Core/MediaLanguage.swift */,
 				FA2026120300000000000001 /* Taleqube/Core/TranslationEngine.swift */,
 				FA2026120300000000000002 /* Taleqube/DesignSystem/TQTranslationReveal.swift */,
+				FD2026121100000000000001 /* Taleqube/Resources/PrivacyInfo.xcprivacy */,
+				FD2026121100000000000002 /* LICENSE */,
+				FD2026121100000000000003 /* NOTICE */,
+				FD2026121100000000000004 /* THIRD_PARTY_NOTICES.md */,
+				FD2026121100000000000005 /* PRIVACY.md */,
+				FD2026121100000000000006 /* Taleqube/App/DemoPreview.swift */,
 				AA0000000000000000000006 /* Taleqube/Features/ConnectionsView.swift */,
 				AA0000000000000000000005 /* Taleqube/Features/WorkSheet.swift */,
 				BD2026103100000000000002 /* Taleqube/Features/BookDetailSections.swift */,
@@ -277,6 +295,11 @@
 			files = (
 				CF8A4D27E1C506A7C75A76BE /* Taleqube/Resources/Assets.xcassets in Resources */,
 				AC1000000000000000000001 /* Taleqube/Resources/AppIcon.icon in Resources */,
+				FC2026121100000000000001 /* Taleqube/Resources/PrivacyInfo.xcprivacy in Resources */,
+				FC2026121100000000000002 /* LICENSE in Resources */,
+				FC2026121100000000000003 /* NOTICE in Resources */,
+				FC2026121100000000000004 /* THIRD_PARTY_NOTICES.md in Resources */,
+				FC2026121100000000000005 /* PRIVACY.md in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -301,6 +324,7 @@
 				BB0000000000000000000007 /* Taleqube/Core/MediaLanguage.swift in Sources */,
 				FB2026120300000000000001 /* Taleqube/Core/TranslationEngine.swift in Sources */,
 				FB2026120300000000000002 /* Taleqube/DesignSystem/TQTranslationReveal.swift in Sources */,
+				FC2026121100000000000006 /* Taleqube/App/DemoPreview.swift in Sources */,
 				BB0000000000000000000006 /* Taleqube/Features/ConnectionsView.swift in Sources */,
 				BB0000000000000000000005 /* Taleqube/Features/WorkSheet.swift in Sources */,
 				BD2026103100000000000001 /* Taleqube/Features/BookDetailSections.swift in Sources */,

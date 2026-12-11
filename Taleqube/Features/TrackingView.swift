@@ -645,23 +645,39 @@ struct TrackingView: View {
                         .presentationDetents([.large]).presentationSizing(.form)
                         .navigationTransition(.zoom(sourceID:"deliveries",in:workZoom))
                 case .settings:
-                    ConnectionsView()
+                    let settingsContent = ConnectionsView()
                         .background(SheetDismissGuard(
                             onWillDismiss:{ presenter in chrome.beginSheetDismissal(token:token,presenter:presenter) },
                             onCancelDismiss:{ chrome.cancelSheetDismissal(token:token) },
                             onDidDismiss:{ chrome.finishSheetDismissal(token:token) }
                         ))
                         .presentationSizing(.form).presentationDetents([.large])
-                        .navigationTransition(.zoom(sourceID:"settings",in:workZoom))
+                    #if targetEnvironment(simulator) || DEBUG
+                    if DemoPreview.isActive { settingsContent }
+                    else { settingsContent.navigationTransition(.zoom(sourceID:"settings",in:workZoom)) }
+                    #else
+                    settingsContent.navigationTransition(.zoom(sourceID:"settings",in:workZoom))
+                    #endif
                 case .work(let work):
-                    WorkSheet(work:work,fromRecent:workSource.hasPrefix("recent:"),
+                    #if targetEnvironment(simulator) || DEBUG
+                    let demoSection = DemoPreview.isActive ? DemoPreview.initialDetailSection : "详情"
+                    #else
+                    let demoSection = "详情"
+                    #endif
+                    let workContent = WorkSheet(work:work,fromRecent:workSource.hasPrefix("recent:"),
+                              initialSection:demoSection,
                               onWillDismiss:{ presenter in chrome.beginSheetDismissal(token:token,presenter:presenter) },
                               onCancelDismiss:{ chrome.cancelSheetDismissal(token:token) },
                               onDidDismiss:{ chrome.finishSheetDismissal(token:token) })
                         .frame(idealWidth:700,idealHeight:1100)
                         .presentationSizing(.fitted)
                         .presentationDetents([.large])
-                        .navigationTransition(.zoom(sourceID:workSource,in:workZoom))
+                    #if targetEnvironment(simulator) || DEBUG
+                    if DemoPreview.isActive { workContent }
+                    else { workContent.navigationTransition(.zoom(sourceID:workSource,in:workZoom)) }
+                    #else
+                    workContent.navigationTransition(.zoom(sourceID:workSource,in:workZoom))
+                    #endif
                 }
             }
             .environment(tracker)
@@ -670,6 +686,19 @@ struct TrackingView: View {
         .alert("操作未完成",isPresented:Binding(get:{ tracker.message != nil && tracker.selected == nil && utilitySheet == nil },set:{ if !$0 { tracker.message = nil } })) { Button("好") { tracker.message = nil } } message: { Text(tracker.message ?? "") }
         .task {
             configureChrome()
+            #if targetEnvironment(simulator) || DEBUG
+            if DemoPreview.isActive {
+                destination = DemoPreview.initialDestination
+                chrome.selectedDestination = destination
+                try? await Task.sleep(for:.milliseconds(450))
+                if DemoPreview.openSettingsAbout {
+                    utilitySheet = .settings
+                } else if let work = DemoPreview.initialSelectedWork {
+                    tracker.selected = work
+                }
+                return
+            }
+            #endif
             if Credentials.read("anilist.token").isEmpty, let token = TokenVault.read() { try? Credentials.write("anilist.token",token) }
             async let history:Void = tracker.refreshHistory()
             async let home:Void = tracker.loadHome()
@@ -678,7 +707,12 @@ struct TrackingView: View {
         }
         .onChange(of:tracker.keyboardRefreshRequest) { _,_ in Task { await refreshPage(destination) } }
         .onChange(of:tracker.searchFocusRequest) { _,_ in destination = .discover }
-        .onChange(of:phase) { if phase == .active { Task { await tracker.refreshHistory() } } }
+        .onChange(of:phase) {
+            #if targetEnvironment(simulator) || DEBUG
+            if DemoPreview.isActive { return }
+            #endif
+            if phase == .active { Task { await tracker.refreshHistory() } }
+        }
     }
     private func normalizeCompactDestination() {
         if !usesWideNavigation && !ShelfDestination.tabs.contains(destination) { destination = .library }
@@ -875,7 +909,12 @@ private struct LibraryTabView: View {
     @Environment(WorkspaceChromeState.self) private var chrome
     @Environment(\.tqLayoutTier) private var tier
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var libraryMedia: LibraryMediaTab = .screen
+    @State private var libraryMedia: LibraryMediaTab = {
+        #if targetEnvironment(simulator) || DEBUG
+        if DemoPreview.wantsLibraryBooksTab { return .book }
+        #endif
+        return .screen
+    }()
     @State private var selecting = false
     @State private var selectedIDs: Set<String> = []
     @State private var deletingIDs: Set<String> = []

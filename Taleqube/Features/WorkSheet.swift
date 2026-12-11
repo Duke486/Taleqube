@@ -648,6 +648,9 @@ struct WorkSheet: View {
         editingAssociationID = nil; matchingPlatform = .tmdb
     }
     private func refreshPlatformRatings() async {
+        #if targetEnvironment(simulator) || DEBUG
+        if DemoPreview.isActive { return }
+        #endif
         guard detailRequestsReady, let record else { return }
         do { try await Task.sleep(for:.milliseconds(320)) } catch { return }
         let revision = cacheRevision
@@ -1185,6 +1188,12 @@ struct WorkSheet: View {
     private func loadBookDetails() async {
         bookDetails = nil; bookError = nil; bookLoading = false
         guard let source = bookSource, let id = Int(source.remoteID) else { return }
+        #if targetEnvironment(simulator) || DEBUG
+        if DemoPreview.isActive, let fixture = DemoPreview.bookDetails(for:source) {
+            bookDetails = fixture
+            return
+        }
+        #endif
         bookLoading = true
         do {
             let details = try await AniListAPI.shared.bookDetails(id:id)
@@ -1280,6 +1289,16 @@ struct WorkSheet: View {
     }
     private func loadArtwork() async {
         guard detailRequestsReady else { return }
+        #if targetEnvironment(simulator) || DEBUG
+        if DemoPreview.isActive, let fixture = DemoPreview.artwork(for:artworkSource) {
+            artwork = fixture
+            if record != nil, isTV {
+                applySeasons(fixture.seasons)
+                if unit == nil { selectUnit(units.first?.id ?? "") }
+            }
+            return
+        }
+        #endif
         artworkLoading = true; artworkError = nil
         defer { if !Task.isCancelled { artworkLoading = false } }
         do {
@@ -1292,6 +1311,17 @@ struct WorkSheet: View {
     }
     private func loadEpisodes() async {
         guard detailRequestsReady, isTV, unit != nil else { return }
+        #if targetEnvironment(simulator) || DEBUG
+        if DemoPreview.isActive, let fixture = DemoPreview.episodes(for:artworkSource,season:season) {
+            episodes = fixture
+            if let autoNumber = DemoPreview.autoOpenEpisodeNumber, selectedEpisode == nil,
+               let match = fixture.first(where:{ $0.number == autoNumber }) {
+                try? await Task.sleep(for:.milliseconds(350))
+                selectedEpisode = match
+            }
+            return
+        }
+        #endif
         episodesLoading = true; episodeError = nil; episodes = []
         defer { if !Task.isCancelled { episodesLoading = false } }
         do {
@@ -1622,7 +1652,7 @@ private struct WorkSheetHeroMetaSection: View {
             }
             if infuseEnabled {
                 let play = Button(action:onOpenInfuse) {
-                    Label("Infuse 观看",systemImage:"play.fill")
+                    Label("在 Infuse 中打开",systemImage:"play.fill")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth:buttonWidth)
                 }

@@ -8,7 +8,7 @@
 
 电影、剧集、动漫、漫画与轻小说，一处探索，一份记录。
 
-[下载 IPA](https://github.com/Duke486/Taleqube/releases/latest) · [使用指南](https://github.com/Duke486/Taleqube/wiki) · [交流与反馈](https://github.com/Duke486/Taleqube/issues)
+[下载 IPA](https://github.com/Duke486/Taleqube/releases/latest) · [使用指南](https://github.com/Duke486/Taleqube/wiki) · [隐私说明](PRIVACY.md) · [交流与反馈](https://github.com/Duke486/Taleqube/issues)
 
 </div>
 
@@ -54,9 +54,9 @@ Taleqube 为喜欢电影、追番追剧、阅读漫画与轻小说的你，把�
 <p>接入 Trakt，获取观看历史与进度，在首页回到最近观看的作品。独立的 Trakt 与 AniList 片单入口，让平台收藏和本机资料库都触手可及。</p>
 </td>
 <td width="50%" valign="top">
-<img src="Design/Marketing/07-infuse.png" alt="Infuse 生态整合" width="100%">
-<h3>与 Infuse，天作之合</h3>
-<p>在 Taleqube 探索与记录，让 Infuse 接续观影。找到作品后，直接打开 Infuse 中对应的电影、季或剧集详情。入口贯穿作品与季集浏览，把发现、记录和个人媒体库连接起来。需安装 Infuse，并完成有效的 TMDB 匹配。</p>
+<img src="Design/Marketing/07-infuse.png" alt="衔接 Infuse 观影" width="100%">
+<h3>衔接 Infuse 观影</h3>
+<p>在 Taleqube 探索与记录，并可跳转至用户设备已安装的 Infuse 对应电影、季或剧集详情页接续观影。入口贯穿作品与季集浏览，不提供影片文件，亦不修改本机观看状态。需用户自行安装 Infuse 并完成有效 TMDB 匹配。</p>
 </td>
 </tr>
 </table>
@@ -81,7 +81,7 @@ Taleqube 为喜欢电影、追番追剧、阅读漫画与轻小说的你，把�
 
 **Mac 现阶段有限支持，未来将逐步完善至完整支持。**
 
-当前系统要求为 iOS / iPadOS 27 或更高版本。GitHub Release 提供 IPA，安装前需使用自己的签名工具签名；平台账号与 AI 服务在应用内自行接入。[从这里开始配置](https://github.com/Duke486/Taleqube/wiki/Getting-Started)。
+当前系统要求为 iOS / iPadOS 27 或更高版本。推荐使用 Xcode 27+ 从本仓库源代码自行编译安装；GitHub Release 亦提供无签名 IPA（不含开发者证书、设备列表与内置密钥），安装前需使用您信任的个人签名工具与 Apple 账号签名，**请勿使用来源不明的第三方在线重签或共享企业签服务**。平台账号与 AI 服务均在应用内自行接入。[从这里开始配置](https://github.com/Duke486/Taleqube/wiki/Getting-Started)。
 
 ## 技术细节与开放源代码
 
@@ -89,4 +89,6 @@ Taleqube 为喜欢电影、追番追剧、阅读漫画与轻小说的你，把�
 
 使用 Xcode 27+ 打开 `Taleqube.xcodeproj`，设置自己的签名团队与 Bundle Identifier。[开发与验证](Docs/开发与验证.md) · [架构文档](Docs/README.md) · [功能详解](Docs/功能详解.md) · [欢迎 PR](CONTRIBUTING.md)
 
-源代码采用 [Apache License 2.0](LICENSE)。修改与再分发须保留版权、许可及适用的 NOTICE 声明，并标明修改。Taleqube 名称与标识不授予商标使用权；截图中的作品图片、平台标识及资料归各自权利人所有。[第三方说明](THIRD_PARTY_NOTICES.md)
+源代码采用 [Apache License 2.0](LICENSE)。修改与再分发须保留版权、许可及适用的 [NOTICE](NOTICE) 声明，并标明修改。Taleqube 名称与标识不授予商标使用权；第三方平台标识及数据归各自权利人所有，详见 [第三方说明](THIRD_PARTY_NOTICES.md) 与 [隐私说明](PRIVACY.md)。
+
+> **第三方归属与非背书声明**：This product uses the TMDB API but is not endorsed or certified by TMDB. Taleqube uses Trakt but is not endorsed or certified by Trakt. Taleqube 为独立开源项目，与 TMDB、Trakt、AniList、Bangumi、MyAnimeList、Infuse（Firecore）、DeepSeek、七牛云及 Apple 均无官方隶属、合作或背书关系。

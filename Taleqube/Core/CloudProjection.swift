@@ -2,7 +2,7 @@ import Foundation
 
 /// The cloud schema explicitly excludes regenerated translation/image caches and executable deliveries.
 enum CloudProjection {
-    static let preferenceKeys = ["anilist.clientID"]
+    static let preferenceKeys = ["anilist.clientID", "catalog.extendedSearch"]
     static func isDevicePreference(_ field:String) -> Bool {
         field.hasPrefix("settings/") && !field.hasPrefix("settings/credential/") &&
             !preferenceKeys.contains(String(field.dropFirst("settings/".count)))

@@ -2,8 +2,8 @@
 
 ## 安装
 
-1. 在 [Releases](https://github.com/Duke486/Taleqube/releases/latest) 下载 IPA。
-2. 使用自己的签名工具与 Apple 账号签名并安装。公开 IPA 不携带开发者个人证书、设备列表或平台密钥。
+1. **推荐方式（从源码自建）**：使用 Xcode 27+ 打开本仓库 `Taleqube.xcodeproj`，设置个人签名团队与 Bundle Identifier 后直接编译安装。
+2. **使用无签名 IPA**：在 [Releases](https://github.com/Duke486/Taleqube/releases/latest) 下载 IPA，并使用您信任的个人签名工具与 Apple 账号签名安装。公开 IPA 不携带开发者个人证书、设备列表或平台密钥，请核对 `SHA256SUMS-Taleqube.txt`，**切勿使用来源不明的第三方在线重签或共享企业签服务**。
 3. 使用 iOS / iPadOS 27 或更高版本。专为 13 英寸 iPad、iPhone Air 设计并验证，iPad 建议横屏。
 
 Mac 现阶段有限支持，未来将逐步完善至完整支持。其他设备问题欢迎通过 Issues 反馈。

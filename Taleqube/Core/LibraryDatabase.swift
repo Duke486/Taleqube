@@ -15,6 +15,9 @@ final class LibraryDatabase: @unchecked Sendable {
     let url: URL
     init(directory:URL) throws {
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
+        var protectedDirectory = directory
+        var backupPolicy = URLResourceValues(); backupPolicy.isExcludedFromBackup = true
+        try? protectedDirectory.setResourceValues(backupPolicy)
         url = directory.appendingPathComponent(Self.filename)
         guard sqlite3_open_v2(url.path,&connection,SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,nil) == SQLITE_OK else { throw failure() }
         sqlite3_busy_timeout(connection,5000)

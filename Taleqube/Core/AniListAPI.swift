@@ -1,5 +1,12 @@
 import Foundation
 
+enum CatalogContentPolicy {
+    static let extendedCatalogKey = "catalog.extendedSearch"
+    static var includeExtendedCatalog: Bool {
+        UserDefaults.standard.bool(forKey: extendedCatalogKey)
+    }
+}
+
 actor AniListAPI {
     static let shared = AniListAPI()
     static let authorizationRejected = Notification.Name("Taleqube.anilistAuthorizationRejected")
@@ -73,11 +80,12 @@ actor AniListAPI {
         if let genre = filters.genre { variables["genre"] = genre }
         if let score = filters.minimumScore { variables["minimumScore"] = score - 1 }
         if let country = filters.country { variables["country"] = country }
+        if !CatalogContentPolicy.includeExtendedCatalog { variables["isAdult"] = false }
         let result: Result = try await perform("""
-        query Browse($type: MediaType!, $search: String, $sort: [MediaSort], $page: Int!, $year: Int, $season: MediaSeason, $format: MediaFormat, $excludedFormat: MediaFormat, $status: MediaStatus, $genre: String, $startDate: String, $minimumScore: Int, $country: CountryCode) {
+        query Browse($type: MediaType!, $search: String, $sort: [MediaSort], $page: Int!, $year: Int, $season: MediaSeason, $format: MediaFormat, $excludedFormat: MediaFormat, $status: MediaStatus, $genre: String, $startDate: String, $minimumScore: Int, $country: CountryCode, $isAdult: Boolean) {
           Page(page: $page, perPage: 30) {
             pageInfo { hasNextPage }
-            media(type: $type, search: $search, sort: $sort, seasonYear: $year, season: $season, format: $format, format_not: $excludedFormat, status: $status, genre: $genre, startDate_like: $startDate, averageScore_greater: $minimumScore, countryOfOrigin: $country) { \(Self.mediaFields) }
+            media(type: $type, search: $search, sort: $sort, seasonYear: $year, season: $season, format: $format, format_not: $excludedFormat, status: $status, genre: $genre, startDate_like: $startDate, averageScore_greater: $minimumScore, countryOfOrigin: $country, isAdult: $isAdult) { \(Self.mediaFields) }
           }
         }
         """, variables: variables)

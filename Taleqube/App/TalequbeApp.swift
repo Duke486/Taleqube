@@ -24,7 +24,12 @@ struct TalequbeApp: App {
                         .environment(store)
                         .environment(tracking)
                         .tint(Color.accentColor)
-                        .task { CloudSync.shared.start(tracking); await store.restore(); await PlatformLogin.shared.checkAccounts() }
+                        .task {
+                            #if targetEnvironment(simulator) || DEBUG
+                            if DemoPreview.isActive { return }
+                            #endif
+                            CloudSync.shared.start(tracking); await store.restore(); await PlatformLogin.shared.checkAccounts()
+                        }
                         .onChange(of:CloudSync.shared.lastSuccess) { _,_ in
                             Task { await store.restore(ifTokenChanged:true); await PlatformLogin.shared.checkAccounts() }
                         }
@@ -37,6 +42,9 @@ struct TalequbeApp: App {
                             if let token = notification.object as? String { AccountHealth.shared.invalidate(.anilist,token:token) }
                         }
                         .onChange(of:scenePhase) { _,phase in
+                            #if targetEnvironment(simulator) || DEBUG
+                            if DemoPreview.isActive { return }
+                            #endif
                             if phase == .active { Task { await CloudSync.shared.synchronize(); await PlatformLogin.shared.checkAccounts() } }
                         }
                         .onAppear { if let url = pendingOpenURL { tracking.pendingArchiveURL = url; pendingOpenURL = nil } }
@@ -58,6 +66,14 @@ struct TalequbeApp: App {
             }
             .task(id:startupAttempt) {
                 guard tracking == nil else { return }
+                #if targetEnvironment(simulator) || DEBUG
+                if DemoPreview.isActive {
+                    UserDefaults.standard.set(DemoPreview.initialDestination.rawValue, forKey: "workspace.destination")
+                    destination = DemoPreview.initialDestination
+                    tracking = DemoPreview.makeTrackingStore()
+                    return
+                }
+                #endif
                 do {
                     let directory = URL.applicationSupportDirectory.appending(path:"AniShelf")
                     try await Task.detached(priority:.userInitiated) { try LocalReset.apply(directory:directory) }.value

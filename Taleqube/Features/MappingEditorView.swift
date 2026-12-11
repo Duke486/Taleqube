@@ -72,7 +72,7 @@ struct MappingEditorView: View {
                     Section("匹配依据") {
                         Text(map.reason)
                         ForEach(map.evidence) { item in
-                            if let raw = item.url, let url = URL(string:raw) { Link(item.title,destination:url) }
+                            if let raw = item.url, let url = URL(string:raw), ["http","https"].contains(url.scheme?.lowercased()) { Link(item.title,destination:url) }
                             else { Text(item.title) }
                         }
                     }

@@ -12,6 +12,6 @@
 
 贡献采用项目的 Apache-2.0 许可。请保留原版权、许可和适用的 NOTICE；修改文件注明变更。作品图片与第三方平台标识不属于项目源代码许可范围。
 
-更多入口见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [开发文档](Docs/开发与验证.md)。
+更多开发检查与架构说明见 [开发文档](Docs/开发与验证.md)、[隐私说明](PRIVACY.md) 与 [第三方说明](THIRD_PARTY_NOTICES.md)。
 
-开发检查命令见 `Docs/开发与验证.md`。提交时不要包含 `DerivedData`、签名证书、描述文件、个人备份、服务密钥或内部诊断数据。
+提交时不要包含 `DerivedData`、签名证书、描述文件、个人备份、服务密钥或内部诊断数据。

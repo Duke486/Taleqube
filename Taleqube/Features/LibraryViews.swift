@@ -420,7 +420,7 @@ struct LibraryImportView: View {
                 .font(.headline)
                 if work.original != work.title { Text(work.original).font(.caption).foregroundStyle(.secondary) }
                 Text([work.source.title,work.typeTitle,work.year].filter { !$0.isEmpty }.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)
-                if let url = URL(string:work.url) { Link("查看平台详情",destination:url).font(.caption) }
+                if let url = URL(string:work.url), ["http","https"].contains(url.scheme?.lowercased()) { Link("查看平台详情",destination:url).font(.caption) }
             }
         }
     }

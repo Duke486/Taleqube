@@ -72,7 +72,7 @@ import UIKit
         request.httpMethod = "POST"
         request.timeoutInterval = 30
         request.setValue("application/json",forHTTPHeaderField:"Content-Type")
-        request.setValue("Taleqube/2.0 (personal tracking client)",forHTTPHeaderField:"User-Agent")
+        request.setValue("Taleqube/1.2.0 (https://github.com/Duke486/Taleqube)",forHTTPHeaderField:"User-Agent")
         request.httpBody = try JSONEncoder().encode(body)
         let (data,response) = try await URLSession.shared.data(for:request)
         guard let http = response as? HTTPURLResponse else { throw APIError.message("没有收到 Trakt 响应") }

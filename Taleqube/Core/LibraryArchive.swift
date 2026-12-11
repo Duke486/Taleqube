@@ -253,7 +253,7 @@ enum LocalReset {
         #if os(iOS)
         try TokenVault.delete()
         #endif
-        for url in [directory, URL.cachesDirectory.appending(path:"AniShelf")] {
+        for url in [directory, URL.cachesDirectory.appending(path:"AniShelf"), URL.cachesDirectory.appending(path:"Taleqube")] {
             if FileManager.default.fileExists(atPath:url.path) { try FileManager.default.removeItem(at:url) }
         }
         UserDefaults.standard.removePersistentDomain(forName:domain)

@@ -41,7 +41,12 @@ private struct DiagnosticState: Codable, Sendable {
     }
     static func redacted(_ message:String) -> String {
         var result = String(message.prefix(1000))
-        for pattern in ["(?i)Bearer\\s+[^\\s,;]+", "(?i)(?:access_token|refresh_token|api[_-]?key|client_secret|authorization)[\\s\"':=]+[^\\s,;}]+", "sk-[A-Za-z0-9_-]+"] {
+        for pattern in [
+            "(?i)Bearer\\s+[^\\s,;]+",
+            "(?i)(?:access_token|refresh_token|api[_-]?key|client_secret|authorization|session_id|credential)[\\s\"':=]+[^\\s,;}]+",
+            "sk-[A-Za-z0-9_-]+",
+            "AIza[0-9A-Za-z_-]{20,}"
+        ] {
             result = result.replacingOccurrences(of:pattern,with:"[REDACTED]",options:.regularExpression)
         }
         return result

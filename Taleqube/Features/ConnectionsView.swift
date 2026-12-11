@@ -33,6 +33,9 @@ struct ConnectionsView: View {
     @AppStorage("anilist.clientID") private var anilistClientID = ""
     @Environment(AppStore.self) private var appStore
     @State private var traktLogin = false
+    @AppStorage(CatalogContentPolicy.extendedCatalogKey) private var extendedCatalog = false
+    @State private var aboutVersionTaps = 0
+    @State private var showExtendedCatalogControl = false
     @Environment(TrackingStore.self) private var tracker
     var body: some View {
         NavigationStack(path: $path) {
@@ -89,6 +92,9 @@ struct ConnectionsView: View {
                     }
                     NavigationLink("诊断",value:"诊断")
                 }
+                Section("关于") {
+                    NavigationLink("关于与声明",value:"关于与声明")
+                }
             Section {
                 Button("彻底重置本机",role:.destructive) {
                     resetSeconds = 5
@@ -106,6 +112,7 @@ struct ConnectionsView: View {
                         case "备份与恢复": backupSettings
                         case "图片缓存": cacheSettings
                         case "诊断": diagnosticsSettings
+                        case "关于与声明": aboutSettings
                         default: EmptyView()
                         }
                     }
@@ -131,6 +138,11 @@ struct ConnectionsView: View {
         .disabled(importingArchive || readingArchive)
         .scrollContentBackground(.hidden).background(Color(.systemGroupedBackground)).navigationTitle("设置").inlineNavigationTitle()
         .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { if values != savedValues { leaving = true } else { dismiss() } }.disabled(importingArchive || readingArchive) } }
+        }
+        .onAppear {
+            #if targetEnvironment(simulator) || DEBUG
+            if DemoPreview.openSettingsAbout, path.isEmpty { path = ["关于与声明"] }
+            #endif
         }
         .interactiveDismissDisabled(values != savedValues || importingArchive || readingArchive)
         .confirmationDialog("账号配置尚未保存",isPresented:$leaving,titleVisibility:.visible) {
@@ -476,6 +488,57 @@ struct ConnectionsView: View {
                 Text("仅导出上次成功导出之后、且最近 24 小时内的错误与警告。取消导出不会清除记录。").font(.caption).foregroundStyle(.secondary)
             }
 
+    }
+    private var appVersionLabel: String {
+        let short = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.2.0"
+        let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? ""
+        return build.isEmpty ? short : "\(short) (\(build))"
+    }
+    @ViewBuilder private var aboutSettings: some View {
+            Section("应用信息") {
+                HStack(spacing:12) {
+                    Image("BrandMark").resizable().scaledToFit().frame(width:44,height:44)
+                    VStack(alignment:.leading,spacing:2) {
+                        Text("Taleqube").font(.headline)
+                        Text("版本 \(appVersionLabel)").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                .contentShape(.rect)
+                .onTapGesture {
+                    aboutVersionTaps += 1
+                    if aboutVersionTaps >= 5 { showExtendedCatalogControl = true }
+                }
+                Text("开源协议：Apache License 2.0。本应用为纯本地优先客户端，不运营开发者服务器，不集成第三方统计或广告 SDK。").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("数据源归属与免责声明") {
+                HStack(alignment:.top,spacing:10) {
+                    TQPlatformMark(platform:.tmdb,size:24)
+                    Text("This product uses the TMDB API but is not endorsed or certified by TMDB.")
+                        .font(.caption)
+                }
+                HStack(alignment:.top,spacing:10) {
+                    TQPlatformMark(platform:.trakt,size:24)
+                    Text("Taleqube uses Trakt but is not endorsed or certified by Trakt.")
+                        .font(.caption)
+                }
+                Text("Taleqube 为独立开源项目，与 TMDB、Trakt、AniList、Bangumi、MyAnimeList、Infuse（Firecore）、DeepSeek、七牛云及 Apple 均无官方隶属、合作或背书关系。Infuse 入口仅跳转至设备已安装的 Infuse 详情页，不提供媒体文件。").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("数据与 AI 直连说明") {
+                Text("所有平台账号、AI Key 与 S3 密钥均由用户自行配置并存放于本机钥匙串。触发 AI 翻译或跨平台匹配时，设备将所选作品资料及跨平台映射所需进度直接发送至您配置的 AI 服务。").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("随附文档与许可") {
+                NavigationLink("隐私说明（PRIVACY.md）") { BundledDocumentView(title:"隐私说明",resource:"PRIVACY",extension:"md") }
+                NavigationLink("第三方说明（THIRD_PARTY_NOTICES.md）") { BundledDocumentView(title:"第三方说明",resource:"THIRD_PARTY_NOTICES",extension:"md") }
+                NavigationLink("开源许可（LICENSE）") { BundledDocumentView(title:"Apache License 2.0",resource:"LICENSE",extension:nil) }
+                NavigationLink("版权声明（NOTICE）") { BundledDocumentView(title:"NOTICE",resource:"NOTICE",extension:nil) }
+            }
+            if showExtendedCatalogControl || extendedCatalog {
+                Section("高级检索偏好") {
+                    Toggle("扩展目录检索",isOn:$extendedCatalog)
+                    Text("默认仅检索常规公开目录；开启后将向已配置数据源请求完整目录。").font(.caption).foregroundStyle(.secondary)
+                }
+            }
     }
     @MainActor private func beginReadingArchive(_ url:URL) {
         guard !readingArchive && !importingArchive else { return }
@@ -914,5 +977,32 @@ private struct UsageStatCard: View {
             RoundedRectangle(cornerRadius:16,style:.continuous)
                 .strokeBorder(Color(uiColor:.separator).opacity(0.18),lineWidth:0.5)
         )
+    }
+}
+
+private struct BundledDocumentView: View {
+    let title: String
+    let resource: String
+    let `extension`: String?
+
+    private var text: String {
+        if let url = Bundle.main.url(forResource:resource,withExtension:`extension`),
+           let content = try? String(contentsOf:url,encoding:.utf8) {
+            return content
+        }
+        return "当前构建未包含 \(resource)\(`extension`.map { ".\($0)" } ?? "") 文档，请前往项目开源仓库查看完整内容。"
+    }
+
+    var body: some View {
+        ScrollView {
+            Text(text)
+                .font(.footnote.monospaced())
+                .textSelection(.enabled)
+                .frame(maxWidth:.infinity,alignment:.leading)
+                .padding(16)
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle(title)
+        .inlineNavigationTitle()
     }
 }

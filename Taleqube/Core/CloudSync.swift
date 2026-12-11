@@ -312,7 +312,7 @@ struct CloudQueueCategory:Identifiable, Sendable {
                     transferred += after.upload-before.upload + after.download-before.download + after.verification-before.verification + after.retryUpload-before.retryUpload + after.retryDownload-before.retryDownload
                 } catch { log("检查点发布失败：" + error.localizedDescription) }
             }
-            credentialsPending = try await Self.credentialsNeedSync(storage)
+            credentialsPending = encrypted == nil ? false : try await Self.credentialsNeedSync(storage)
             if credentialsPending { rerun = true }
             lastSuccess = Date(); preferences.set(lastSuccess,forKey:"cloud.lastSuccess")
             phase = conflicts == 0 ? "已同步" : "已同步，\(conflicts) 项并发版本已保留"
@@ -558,9 +558,17 @@ struct CloudQueueCategory:Identifiable, Sendable {
         return batch
     }
 
+    private nonisolated static func isSensitiveField(_ field:String) -> Bool {
+        field.hasPrefix("settings/credential/") ||
+        (field.hasPrefix("connections/") && (field.hasSuffix("/cloud.secret") || field.hasSuffix("/cloud.access")))
+    }
+
     private nonisolated static func publishReset(_ local:Backup,transport:S3Transport,encrypted:CloudEncryptedTransport?,storage:CloudStorage) async throws -> (CloudEpoch,Int) {
         try storage.captureMetadata(local)
-        let batch = try storage.db.transaction { try storage.makeReset(local) }
+        var batch = try storage.db.transaction { try storage.makeReset(local) }
+        if encrypted == nil {
+            batch.operations.removeAll { isSensitiveField($0.field) }
+        }
         let (key,bytes) = try await put(batch,transport:transport,encrypted:encrypted)
         try storage.cloudReceive(batch,key:key)
         return (batch.reset!,bytes)
@@ -573,12 +581,16 @@ struct CloudQueueCategory:Identifiable, Sendable {
         let previous = try db.state("cloud.destination")
         let equivalent = previous.map { transport.config.matchesDestination($0,namespace:encrypted?.prefix ?? "") } ?? false
         if let previous, previous != destination, !equivalent,
-           let reset = try db.read(CloudBatch.self,collection:"cloud-reset") {
+           var reset = try db.read(CloudBatch.self,collection:"cloud-reset") {
+            if encrypted == nil {
+                reset.operations.removeAll { isSensitiveField($0.field) }
+            }
             _ = try await put(reset,transport:transport,encrypted:encrypted)
         }
         try storage.cloudBindDestination(destination,equivalent:equivalent)
         try storage.captureMetadata(local)
-        let operations = try db.pendingCloudOperations()
+        let pendingOperations = try db.pendingCloudOperations()
+        let operations = encrypted == nil ? pendingOperations.filter { !isSensitiveField($0.field) } : pendingOperations
         await breakdown(try queueBreakdown(operations))
         await progress(0,operations.count,0)
         if !operations.isEmpty {

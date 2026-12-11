@@ -24,7 +24,7 @@ Trakt 使用设备授权流程，不需要把网页密码或 Client Secret 填�
 ## AniList：动漫与书籍资料、片单与同步
 
 1. 打开 [AniList 开发者设置](https://anilist.co/settings/developer)，创建应用。
-2. Redirect URL 填 `anishelf://oauth`。
+2. Redirect URL 填 `anishelf://oauth`（因兼容早期版本保留此回调 Scheme，应用内可直接一键复制）。
 3. 在 Taleqube 填写 **Client ID** 并保存，再点击 AniList 登录。
 4. 在网页允许授权后返回应用。也可以在手动配置中填入自己的 Access Token。
 
@@ -41,7 +41,7 @@ Bangumi 提供作品关联、评分和进度同步；剧集进度按真实章节
 ## MyAnimeList：OAuth 与片单
 
 1. 在 [MyAnimeList API 配置页](https://myanimelist.net/apiconfig) 注册自己的客户端。
-2. 回调地址填写 `anishelf://oauth/mal`，使用适合本机应用的客户端配置。
+2. 回调地址填写 `anishelf://oauth/mal`（因兼容早期版本保留此回调 Scheme），使用适合本机应用的客户端配置。
 3. 将 Client ID 填入 Taleqube，保存后点击登录。
 4. 在网页完成授权并返回应用。应用使用 PKCE 处理授权，不要求填写 Client Secret。
 
@@ -52,3 +52,7 @@ Bangumi 提供作品关联、评分和进度同步；剧集进度按真实章节
 先保存表单，再执行立即检查。未登录、登录失效与暂时无法验证是不同状态：网络暂时失败时保留凭据，可在网络恢复后重试。更换账号或令牌后再次检查，避免混用不同账号的片单。
 
 反馈问题时提供平台、操作步骤和脱敏后的错误日志，勿提交 Token、API Key、S3 密钥、加入码或完整备份。
+
+---
+
+**第三方归属与非背书声明**：This product uses the TMDB API but is not endorsed or certified by TMDB. Taleqube uses Trakt but is not endorsed or certified by Trakt. Taleqube 与 TMDB、Trakt、AniList、Bangumi、MyAnimeList 及其他外部平台均无官方隶属或背书关系。
