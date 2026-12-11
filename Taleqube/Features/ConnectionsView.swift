@@ -34,8 +34,6 @@ struct ConnectionsView: View {
     @Environment(AppStore.self) private var appStore
     @State private var traktLogin = false
     @AppStorage(CatalogContentPolicy.extendedCatalogKey) private var extendedCatalog = false
-    @State private var aboutVersionTaps = 0
-    @State private var showExtendedCatalogControl = false
     @Environment(TrackingStore.self) private var tracker
     var body: some View {
         NavigationStack(path: $path) {
@@ -79,6 +77,13 @@ struct ConnectionsView: View {
                 Section("翻译与匹配") {
                     NavigationLink(value:"AI 服务") {
                         LabeledContent("AI 服务",value:aiServices)
+                    }
+                    Toggle(isOn:$extendedCatalog) {
+                        VStack(alignment:.leading,spacing:2) {
+                            Text("完整目录检索")
+                            Text("默认仅检索常规公开目录；开启后按平台权限返回完整目录")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 Section("数据") {
@@ -504,11 +509,6 @@ struct ConnectionsView: View {
                     }
                     Spacer()
                 }
-                .contentShape(.rect)
-                .onTapGesture {
-                    aboutVersionTaps += 1
-                    if aboutVersionTaps >= 5 { showExtendedCatalogControl = true }
-                }
                 Text("开源协议：Apache License 2.0。本应用为纯本地优先客户端，不运营开发者服务器，不集成第三方统计或广告 SDK。").font(.caption).foregroundStyle(.secondary)
             }
             Section("数据源归属与免责声明") {
@@ -532,12 +532,6 @@ struct ConnectionsView: View {
                 NavigationLink("第三方说明（THIRD_PARTY_NOTICES.md）") { BundledDocumentView(title:"第三方说明",resource:"THIRD_PARTY_NOTICES",extension:"md") }
                 NavigationLink("开源许可（LICENSE）") { BundledDocumentView(title:"Apache License 2.0",resource:"LICENSE",extension:nil) }
                 NavigationLink("版权声明（NOTICE）") { BundledDocumentView(title:"NOTICE",resource:"NOTICE",extension:nil) }
-            }
-            if showExtendedCatalogControl || extendedCatalog {
-                Section("高级检索偏好") {
-                    Toggle("扩展目录检索",isOn:$extendedCatalog)
-                    Text("默认仅检索常规公开目录；开启后将向已配置数据源请求完整目录。").font(.caption).foregroundStyle(.secondary)
-                }
             }
     }
     @MainActor private func beginReadingArchive(_ url:URL) {
