@@ -530,7 +530,7 @@ private struct ParsedJSON: @unchecked Sendable {
         try Task.checkCancellation()
         guard let url = URL(string:address) else { throw APIError.message("地址无效") }
         var r = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData); r.httpMethod = method; r.timeoutInterval = timeout
-        r.setValue("Taleqube/1.2.0 (https://github.com/Duke486/Taleqube)", forHTTPHeaderField:"User-Agent")
+        r.setValue("Taleqube/1.2.1 (https://github.com/Duke486/Taleqube)", forHTTPHeaderField:"User-Agent")
         for (k,v) in headers { r.setValue(v, forHTTPHeaderField:k) }
         if let body { r.httpBody = try JSONSerialization.data(withJSONObject:body); r.setValue("application/json", forHTTPHeaderField:"Content-Type") }
         if let form {
